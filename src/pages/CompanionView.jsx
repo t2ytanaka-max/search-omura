@@ -278,12 +278,14 @@ export default function CompanionView({ onGoBack }) {
 
       const activeTracks = Object.values(tracksMap).filter((track) => activeUserIds.has(track.userId));
 
+      // 報告ピンは ST05(危険箇所) を無期限表示、ST02/ST03/ST04/ST06(活動終了) は捜索終了後も72時間(3日間)保持する
+      const MARKER_RETENTION_MS = 72 * 60 * 60 * 1000;
+      const nowMs = Date.now();
+
       const activeMarkers = parsedLogs.filter((log) => {
-        if (!['ST02', 'ST03', 'ST04', 'ST05'].includes(log.statusCode)) return false;
+        if (!['ST02', 'ST03', 'ST04', 'ST05', 'ST06'].includes(log.statusCode)) return false;
         if (log.statusCode === 'ST05') return true;
-        if (!activeUserIds.has(log.userId)) return false;
-        const sessionStartTime = userSessionStartTimes[log.userId] ?? 0;
-        return log.timestamp >= sessionStartTime;
+        return (nowMs - log.timestamp) <= MARKER_RETENTION_MS;
       });
 
       const uniqueMarkers = [];

@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Play, MapPin, Send, Mail, CheckCircle, AlertTriangle, Moon, RefreshCw, Smartphone, LogOut, Wifi, WifiOff } from 'lucide-react';
 import OfflineMap from '../components/OfflineMap';
-import { collection, query, onSnapshot, doc, deleteDoc, getDocs } from 'firebase/firestore';
+import { collection, query, onSnapshot, doc, deleteDoc } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import NotificationManager from '../components/NotificationManager';
 import ReportAlertModal from '../components/ReportAlertModal';
@@ -222,20 +222,22 @@ export default function MemberView({ onGoBack }) {
 
       const activeTracks = Object.values(tracksMap).filter(track => activeUserIds.has(track.userId));
 
-      // 報告ピン (ST02, ST03, ST04, ST05) の抽出 (ST05は常時表示、ST02〜04はアクティブ団員の現セッション分のみ)
+      // 報告ピンは ST05(危険箇所) を無期限表示、ST02/ST03/ST04/ST06(活動終了) は捜索終了後も72時間(3日間)保持する
+      const MARKER_RETENTION_MS = 72 * 60 * 60 * 1000;
+      const nowMs = Date.now();
       parsedLogs.forEach(log => {
-        if (!['ST02', 'ST03', 'ST04', 'ST05'].includes(log.statusCode)) return;
-        if (log.statusCode !== 'ST05') {
-          if (!activeUserIds.has(log.userId)) return;
-          const sessionStartTime = userSessionStartTimes[log.userId] ?? 0;
-          if (log.timestamp < sessionStartTime) return;
+        if (!['ST02', 'ST03', 'ST04', 'ST05', 'ST06'].includes(log.statusCode)) return;
+        if (log.statusCode !== 'ST05' && (nowMs - log.timestamp) > MARKER_RETENTION_MS) {
+          return;
         }
         dangerMarkers.push({
           id: log.id,
+          userId: log.userId,
           lat: log.lat,
           lng: log.lng,
           statusCode: log.statusCode,
-          userName: log.userName
+          userName: log.userName,
+          timestamp: log.timestamp
         });
       });
 
@@ -395,12 +397,9 @@ export default function MemberView({ onGoBack }) {
       await updateQueueCount();
       showToast("送信キューに保存しました");
 
-      if (['ST02', 'ST03', 'ST04', 'ST05'].includes(statusCode)) {
+      if (['ST02', 'ST03', 'ST04', 'ST05', 'ST06'].includes(statusCode)) {
         const uniqueId = `doc-${userId}-${reportTime}`;
-        setMyReports(prev => [...prev, { id: uniqueId, lat: parseFloat(lat), lng: parseFloat(lng), statusCode, userName }]);
-      } else if (statusCode === 'ST06') {
-        // 捜索終了時は「危険箇所(ST05)」の紫ピンのみを残し他をクリア
-        setMyReports(prev => prev.filter(r => r.statusCode === 'ST05'));
+        setMyReports(prev => [...prev, { id: uniqueId, userId, lat: parseFloat(lat), lng: parseFloat(lng), statusCode, userName, timestamp: reportTime }]);
       }
 
       if (includeMessage) {
@@ -464,30 +463,6 @@ export default function MemberView({ onGoBack }) {
     }
   };
 
-  // 捜索終了時に、自分の過去のST02〜ST04の報告ピンをFirestoreから削除する
-  const clearMyPastReportsFromFirestore = async () => {
-    try {
-      const q = query(collection(db, 'search_logs'));
-      const querySnapshot = await getDocs(q);
-      const deletePromises = [];
-      querySnapshot.forEach((docSnap) => {
-        const data = docSnap.data();
-        if (!data.payload) return;
-        const parts = data.payload.split(',');
-        if (parts.length < 3) return;
-        const [uId, , statusCode] = parts;
-        
-        // 自分のIDであり、かつST02, ST03, ST04 のピンであれば削除 (危険箇所 ST05 は保護して残す)
-        if (uId === userId && ['ST02', 'ST03', 'ST04'].includes(statusCode)) {
-          deletePromises.push(deleteDoc(doc(db, 'search_logs', docSnap.id)));
-        }
-      });
-      await Promise.all(deletePromises);
-    } catch (e) {
-      console.error("Failed to clear past reports from Firestore:", e);
-    }
-  };
-
   // 巨大報告ボタン押下時の処理
   const handleReport = (template) => {
     unlockAudio(); // 音声をアンロック
@@ -503,7 +478,7 @@ export default function MemberView({ onGoBack }) {
       return;
     }
 
-    // 捜索状態の制御、およびローカルマーカーの同期的（即座の）クリア
+    // 捜索状態の制御 (報告ピンは終了後も72時間保持するため、軌跡のみリセットする)
     if (template.code === 'ST01') {
       if (!isSearching) {
         setIsSearching(true);
@@ -513,21 +488,14 @@ export default function MemberView({ onGoBack }) {
         // ローカル軌跡履歴をリセットして再スタート
         setMyPath([]);
         localStorage.removeItem('search_my_path');
-        
-        // 新規捜索開始時のみ、過去の危険ピン以外のローカルログを一掃する
-        setMyReports(prev => prev.filter(r => r.statusCode === 'ST05'));
       }
     } else if (template.code === 'ST06') {
       setIsSearching(false);
       setActiveAlert(null); // 指示アラート表示を即座に完全解除
-      // 捜索終了ボタンが押された瞬間に、非同期のGPS取得を待たず即座に危険箇所(ST05)以外のピンをクリアする
-      setMyReports(prev => prev.filter(r => r.statusCode === 'ST05'));
       
-      // 自分のローカル軌跡をリセット
+      // 自分のローカル軌跡をリセット (ピンは72時間地図上に残す)
       setMyPath([]);
       localStorage.removeItem('search_my_path');
-      
-      clearMyPastReportsFromFirestore(); // 過去のピン(ST02〜ST04)をFirestoreからも自動一括クリア
     }
 
     // 初回・または通常の個別ステータス送信 (手動タップのため includeMessage=true)
@@ -757,8 +725,12 @@ export default function MemberView({ onGoBack }) {
           // 本部で削除されたピンを判定するため、Firestore上のアクティブドキュメントIDセットを作成
           const firestoreIds = new Set(sharedDangerMarkers.map(s => s.id));
 
-          // 自分が送信したローカルピンのうち、本部で削除されたドキュメントは自動除外 (本部削除の100%リアルタイム連動)
+          // 自分が送信したローカルピンのうち、72時間経過または本部で削除されたドキュメントは自動除外
+          const nowMs = Date.now();
           const validMyReports = myReports.filter(r => {
+            if (r.statusCode !== 'ST05' && r.timestamp && (nowMs - r.timestamp) > 72 * 60 * 60 * 1000) {
+              return false;
+            }
             if (r.id && r.id.startsWith('doc-')) {
               return firestoreIds.has(r.id);
             }

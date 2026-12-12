@@ -36,6 +36,7 @@ export default function AdminView({ onGoBack }) {
   const [isLogsMinimized, setIsLogsMinimized] = useState(false); // 受信生ログ履歴の最小化状態
   const [reportMarkers, setReportMarkers] = useState([]); // 報告されたマーカー(要救助者発見、危険箇所など)
   const [notifPermission, setNotifPermission] = useState(() => getNotificationPermission());
+  const [showClearLogsModal, setShowClearLogsModal] = useState(false); // 受信履歴一括削除2択モーダル
 
   const monitorStartTime = useRef(Date.now());
   const isLoadedRef = useRef(false);
@@ -304,18 +305,18 @@ export default function AdminView({ onGoBack }) {
           .map(m => m.userId)
       );
 
+      // 報告ピンは ST05(危険箇所) を無期限表示、ST02/ST03/ST04/ST06(活動終了) は捜索終了後も72時間(3日間)保持する
+      const MARKER_RETENTION_MS = 72 * 60 * 60 * 1000;
+      const nowMs = Date.now();
+
       const activeMarkers = parsedLogs.filter(log => {
-        const isReportStatus = ['ST02', 'ST03', 'ST04', 'ST05'].includes(log.statusCode);
+        const isReportStatus = ['ST02', 'ST03', 'ST04', 'ST05', 'ST06'].includes(log.statusCode);
         if (!isReportStatus) return false;
 
-        // ST05 (危険箇所・滑落注意) は捜索班全員に共有すべき情報のため、捜索終了(ST06)やタイムアウトにかかわらず常に表示したままにする
+        // ST05 (危険箇所・滑落注意) は捜索班全員に共有すべき情報のため無期限で常に表示する
         if (log.statusCode === 'ST05') return true;
 
-        const isActive = activeUserIds.has(log.userId);
-        if (!isActive) return false;
-
-        const sessionStartTime = userSessionStartTimes[log.userId] ?? 0;
-        return log.timestamp >= sessionStartTime;
+        return (nowMs - log.timestamp) <= MARKER_RETENTION_MS;
       });
 
       // 同一ドキュメントIDの重複ピンを自動で1つに集約 (通信リトライ重複の完全排除・近接ピンの脱落防止)
@@ -373,30 +374,43 @@ export default function AdminView({ onGoBack }) {
     }
   };
 
-  // 受信履歴の一括削除 (危険箇所ピン ST05 は安全共有のため保護して消去しない)
-  const handleClearSearchLogs = async () => {
-    if (!window.confirm("本当に「すべての受信履歴」を削除しますか？\n※「危険箇所(紫ピン)」は安全共有情報として保護され、地図上に残ります。この操作は取り消せません）")) {
+  // 受信履歴・地図ピンの一括削除 (危険箇所ピン保護 / 全完全削除の2パターン対応)
+  const executeClearSearchLogs = async (includeDangerPins) => {
+    const confirmMsg = includeDangerPins
+      ? "【注意】「危険箇所（紫ピン）」も含めて、すべての受信履歴と地図ピンを完全に削除しますか？\nこの操作は取り消せません。"
+      : "「危険箇所（紫ピン）」は地図上に残し、それ以外の受信履歴・地図ピンをすべて削除しますか？\nこの操作は取り消せません。";
+
+    if (!window.confirm(confirmMsg)) {
       return;
     }
-    
+
+    setShowClearLogsModal(false);
     setStatusMessage('受信履歴を削除中...');
     try {
       const q = query(collection(db, 'search_logs'));
       const querySnapshot = await getDocs(q);
       const deletePromises = [];
       querySnapshot.forEach((document) => {
-        const data = document.data();
-        const payload = data.payload || '';
-        const parts = payload.split(',');
-        const isDangerPin = parts.length >= 3 && parts[2] === 'ST05';
-        
-        // ST05 (危険箇所・滑落注意) 以外のログのみを削除
-        if (!isDangerPin) {
+        if (includeDangerPins) {
           deletePromises.push(deleteDoc(doc(db, 'search_logs', document.id)));
+        } else {
+          const data = document.data();
+          const payload = data.payload || '';
+          const parts = payload.split(',');
+          const isDangerPin = parts.length >= 3 && parts[2] === 'ST05';
+
+          // ST05 (危険箇所・滑落注意) 以外のログのみを削除
+          if (!isDangerPin) {
+            deletePromises.push(deleteDoc(doc(db, 'search_logs', document.id)));
+          }
         }
       });
       await Promise.all(deletePromises);
-      setStatusMessage('受信履歴を削除しました (危険箇所ピンは保護されました)');
+      setStatusMessage(
+        includeDangerPins
+          ? '危険箇所ピンを含むすべての受信履歴を削除しました'
+          : '受信履歴を削除しました (危険箇所ピンは保護されました)'
+      );
       setTimeout(() => setStatusMessage(''), 4000);
     } catch (error) {
       console.error("Failed to clear search logs:", error);
@@ -686,9 +700,9 @@ export default function AdminView({ onGoBack }) {
           <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
-              onClick={handleClearSearchLogs}
+              onClick={() => setShowClearLogsModal(true)}
               className="p-1.5 bg-red-950/40 text-red-400 hover:text-red-300 rounded border border-red-900/50 hover:bg-red-900/20 transition-all cursor-pointer"
-              title="受信履歴を一括削除"
+              title="受信履歴・ピンを一括削除"
             >
               <Trash2 size={13} />
             </button>
@@ -823,6 +837,59 @@ export default function AdminView({ onGoBack }) {
           </div>
         );
       })()}
+
+      {/* 受信履歴・地図ピン一括削除 2択モーダル */}
+      {showClearLogsModal && (
+        <div className="fixed inset-0 z-[9995] flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm">
+          <div className="w-full max-w-md bg-gray-900 border-2 border-red-500/60 rounded-3xl p-6 shadow-2xl space-y-4 text-white">
+            <div className="flex items-center gap-3 border-b border-gray-800 pb-3">
+              <div className="w-10 h-10 rounded-xl bg-red-500/20 border border-red-500/40 flex items-center justify-center shrink-0">
+                <Trash2 size={20} className="text-red-400" />
+              </div>
+              <div>
+                <h3 className="text-base font-black text-white">受信履歴・地図ピンの一括削除</h3>
+                <p className="text-xs text-gray-400 font-bold">削除する範囲を選択してください</p>
+              </div>
+            </div>
+
+            <div className="space-y-2.5">
+              <button
+                type="button"
+                onClick={() => executeClearSearchLogs(false)}
+                className="w-full py-3.5 px-4 bg-purple-950/60 hover:bg-purple-900/70 active:scale-95 border border-purple-500/50 rounded-xl text-left transition-all cursor-pointer"
+              >
+                <span className="text-sm font-black text-purple-200 block">
+                  危険箇所ピンを残して削除（通常）
+                </span>
+                <span className="text-[11px] text-purple-300/80 font-medium block mt-0.5">
+                  「危険箇所（紫）」以外の報告ピンと履歴を削除します。
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => executeClearSearchLogs(true)}
+                className="w-full py-3.5 px-4 bg-red-950/70 hover:bg-red-900/80 active:scale-95 border border-red-500/60 rounded-xl text-left transition-all cursor-pointer"
+              >
+                <span className="text-sm font-black text-red-200 block">
+                  危険箇所も含めすべて完全削除（初期化）
+                </span>
+                <span className="text-[11px] text-red-300/80 font-medium block mt-0.5">
+                  危険箇所（紫）を含む地図上の全ピンと受信履歴を消去します。
+                </span>
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setShowClearLogsModal(false)}
+              className="w-full py-3 bg-gray-800 hover:bg-gray-700 active:scale-95 text-gray-200 text-sm font-black rounded-xl transition-all cursor-pointer"
+            >
+              キャンセル
+            </button>
+          </div>
+        </div>
+      )}
 
     </div>
   );

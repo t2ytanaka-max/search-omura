@@ -39,11 +39,65 @@ const getMemberColor = (userIdOrName) => {
   return colors[index];
 };
 
+const MEMBER_SHAPES = [
+  {
+    name: 'circle',
+    render: (fill, stroke, sw) => `<circle cx="24" cy="24" r="20" fill="${fill}" stroke="${stroke}" stroke-width="${sw}" />`,
+    textY: 25
+  },
+  {
+    name: 'square',
+    render: (fill, stroke, sw) => `<rect x="5" y="5" width="38" height="38" rx="5" fill="${fill}" stroke="${stroke}" stroke-width="${sw}" />`,
+    textY: 25
+  },
+  {
+    name: 'diamond',
+    render: (fill, stroke, sw) => `<polygon points="24,2 46,24 24,46 2,24" fill="${fill}" stroke="${stroke}" stroke-width="${sw}" stroke-linejoin="round" />`,
+    textY: 25
+  },
+  {
+    name: 'triangle',
+    render: (fill, stroke, sw) => `<polygon points="24,3 46,43 2,43" fill="${fill}" stroke="${stroke}" stroke-width="${sw}" stroke-linejoin="round" />`,
+    textY: 31
+  },
+  {
+    name: 'hexagon',
+    render: (fill, stroke, sw) => `<polygon points="24,2 44,13 44,35 24,46 4,35 4,13" fill="${fill}" stroke="${stroke}" stroke-width="${sw}" stroke-linejoin="round" />`,
+    textY: 25
+  },
+  {
+    name: 'pentagon',
+    render: (fill, stroke, sw) => `<polygon points="24,2 46,18 38,44 10,44 2,18" fill="${fill}" stroke="${stroke}" stroke-width="${sw}" stroke-linejoin="round" />`,
+    textY: 27
+  },
+  {
+    name: 'star',
+    render: (fill, stroke, sw) => `<polygon points="24,2 30,17 46,18 34,28 38,44 24,35 10,44 14,28 2,18 18,17" fill="${fill}" stroke="${stroke}" stroke-width="${sw}" stroke-linejoin="round" />`,
+    textY: 27
+  },
+  {
+    name: 'shield',
+    render: (fill, stroke, sw) => `<polygon points="6,4 42,4 42,26 24,46 6,26" fill="${fill}" stroke="${stroke}" stroke-width="${sw}" stroke-linejoin="round" />`,
+    textY: 22
+  }
+];
+
+const getMemberShape = (userIdOrName) => {
+  let hash = 0;
+  const str = userIdOrName || '';
+  for (let i = 0; i < str.length; i++) {
+    hash = str.charCodeAt(i) + ((hash << 5) - hash);
+  }
+  const index = Math.abs(hash) % MEMBER_SHAPES.length;
+  return MEMBER_SHAPES[index];
+};
+
 const MARKER_STYLE_MAP = {
-  'ST02': { text: '異状なし', color: 'bg-emerald-600 text-white border-white', arrowColor: 'border-t-emerald-600' },
-  'ST03': { text: '発見', color: 'bg-yellow-400 text-black border-black font-black', arrowColor: 'border-t-yellow-400' },
-  'ST04': { text: '要請', color: 'bg-red-600 text-white border-white animate-pulse', arrowColor: 'border-t-red-600' },
-  'ST05': { text: '危険', color: 'bg-purple-600 text-white border-white', arrowColor: 'border-t-purple-600' }
+  'ST02': { text: '異状なし', shortText: '無事', fill: '#059669', stroke: '#FFFFFF', textColor: '#FFFFFF', pulse: false },
+  'ST03': { text: '要救助者発見', shortText: '発見', fill: '#FACC15', stroke: '#111827', textColor: '#111827', pulse: false },
+  'ST04': { text: '救助要請', shortText: '要請', fill: '#DC2626', stroke: '#FFFFFF', textColor: '#FFFFFF', pulse: true },
+  'ST05': { text: '危険箇所', shortText: '危険', fill: '#9333EA', stroke: '#FFFFFF', textColor: '#FFFFFF', pulse: false },
+  'ST06': { text: '活動終了', shortText: '終了', fill: '#4B5563', stroke: '#FFFFFF', textColor: '#FFFFFF', pulse: false }
 };
 
 export default function OfflineMap({ currentPosition, memberTracks = [], reportMarkers = [], onDeleteMarker, centerTarget, onButtonPress }) {
@@ -261,10 +315,21 @@ export default function OfflineMap({ currentPosition, memberTracks = [], reportM
         const markerContainer = document.createElement('div');
         markerContainer.id = markerId;
 
+        const shape = getMemberShape(track.userId || track.userName);
+
         const el = document.createElement('div');
-        el.className = 'relative px-3 py-1.5 text-white text-xs sm:text-sm font-black rounded-xl border-2 border-white shadow-xl select-none whitespace-nowrap w-max tracking-tight';
+        el.className = 'relative px-3 py-1.5 text-white text-xs sm:text-sm font-black rounded-xl border-2 border-white shadow-xl select-none whitespace-nowrap w-max tracking-tight flex items-center gap-1.5';
         el.style.backgroundColor = memberColor;
-        el.innerText = track.userName || '団員';
+
+        // 班の識別用ミニ図形アイコンを左端に添える
+        const miniSvgWrap = document.createElement('span');
+        miniSvgWrap.className = 'inline-flex items-center justify-center shrink-0';
+        miniSvgWrap.innerHTML = `<svg width="14" height="14" viewBox="0 0 48 48">${shape.render('#FFFFFF', '#FFFFFF', 2)}</svg>`;
+        el.appendChild(miniSvgWrap);
+
+        const nameTextSpan = document.createElement('span');
+        nameTextSpan.innerText = track.userName || '団員';
+        el.appendChild(nameTextSpan);
 
         // 下向きの逆三角形のしっぽ (▼)
         const arrow = document.createElement('div');
@@ -299,47 +364,51 @@ export default function OfflineMap({ currentPosition, memberTracks = [], reportM
 
     const newMarkers = [];
 
-    // 新規描画
+    // 新規描画 (報告ごとの色＋班ごとの図形アイコン)
     reportMarkers.forEach((markerData) => {
-      const { id, lat, lng, statusCode, userName } = markerData;
+      const { id, userId, lat, lng, statusCode, userName } = markerData;
       if (typeof lat !== 'number' || typeof lng !== 'number' || isNaN(lat) || isNaN(lng)) {
         return; // 位置情報が不正な場合はクラッシュ防止のためスキップ
       }
       const style = MARKER_STYLE_MAP[statusCode];
       if (!style) return; // プロット対象外のステータス
 
+      const shape = getMemberShape(userId || userName || id);
+
       // マーカーの親コンテナを作成
       const markerContainer = document.createElement('div');
+      markerContainer.className = 'flex flex-col items-center cursor-pointer select-none';
 
-      // マーカー要素を作成 (枠サイズはそのまま、文字サイズをtext-xs/text-sm font-blackへ拡大)
-      const el = document.createElement('div');
-      el.className = `relative px-2.5 py-1 ${style.color} text-xs sm:text-sm font-black rounded-xl border shadow-lg flex flex-col items-center gap-0 cursor-pointer select-none whitespace-nowrap w-max tracking-tight`;
-      
-      const labelSpan = document.createElement('span');
-      labelSpan.className = 'font-black leading-tight';
-      labelSpan.innerText = style.text;
-      el.appendChild(labelSpan);
+      // 図形アイコン本体 (SVG固定テンプレートのみ使用しXSSを防止)
+      const shapeWrapper = document.createElement('div');
+      shapeWrapper.className = `drop-shadow-[0_3px_6px_rgba(0,0,0,0.75)] ${style.pulse ? 'animate-pulse' : ''}`;
+      shapeWrapper.innerHTML = `
+        <svg width="44" height="44" viewBox="0 0 48 48" style="display:block;">
+          ${shape.render(style.fill, style.stroke, 3)}
+          <text x="24" y="${shape.textY}" text-anchor="middle" dominant-baseline="central" fill="${style.textColor}" font-size="11.5" font-weight="900" font-family="sans-serif">${style.shortText}</text>
+        </svg>
+      `;
+      markerContainer.appendChild(shapeWrapper);
 
+      // 班名バッジ（innerTextで安全に設定）
       if (userName) {
-        const nameSpan = document.createElement('span');
-        nameSpan.className = 'text-[9px] font-bold opacity-90 border-t border-white/20 pt-0.5 mt-0.5 scale-95';
-        nameSpan.innerText = userName;
-        el.appendChild(nameSpan);
+        const nameBadge = document.createElement('div');
+        nameBadge.className = '-mt-1 px-1.5 py-0.5 bg-gray-950/90 text-white text-[9px] font-black rounded border border-white/30 shadow whitespace-nowrap max-w-[90px] truncate leading-none';
+        nameBadge.innerText = userName;
+        markerContainer.appendChild(nameBadge);
       }
 
-      // 下向きの逆三角形のしっぽ (▼) の追加
-      const arrow = document.createElement('div');
-      arrow.className = `absolute -bottom-1.5 left-1/2 -translate-x-1/2 w-0 h-0 border-l-[6px] border-l-transparent border-r-[6px] border-r-transparent border-t-[6px] ${style.arrowColor}`;
-      el.appendChild(arrow);
-
-      markerContainer.appendChild(el);
+      // 位置指示ポインタ（▼）
+      const pointer = document.createElement('div');
+      pointer.className = 'w-0 h-0 border-l-[5px] border-l-transparent border-r-[5px] border-r-transparent border-t-[6px] border-t-white/90';
+      markerContainer.appendChild(pointer);
 
       // 長押し削除トリガー (右クリックまたはロングタップ)
       const handleDeleteTrigger = (e) => {
         e.preventDefault();
         e.stopPropagation();
         if (onDeleteMarker && id) {
-          if (window.confirm(`この「${style.text}」ピンを削除しますか？\n※削除すると本部および他メンバーの画面からも消去されます。`)) {
+          if (window.confirm(`この「${style.text}」ピン（${userName || '団員'}）を削除しますか？\n※削除すると本部および他メンバーの画面からも消去されます。`)) {
             onDeleteMarker(id);
           }
         }
