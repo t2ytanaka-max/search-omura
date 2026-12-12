@@ -194,22 +194,7 @@ export default function AdminView({ onGoBack }) {
         });
       }
 
-      // 1. 各ユーザーの最新の「捜索開始 (ST01)」タイムスタンプを事前に算出 (過去セッションの移動線の混入を100%カット)
-      const userSessionStartTimes = {};
-      snapshot.docs.forEach(doc => {
-        const data = doc.data();
-        if (!data.payload) return;
-        const parts = data.payload.split(',');
-        if (parts.length >= 6) {
-          const uId = parts[0];
-          const stCode = parts[2];
-          const ts = parseInt(parts[5]) || 0;
-          if (stCode === 'ST01') {
-            userSessionStartTimes[uId] = Math.max(userSessionStartTimes[uId] || 0, ts);
-          }
-        }
-      });
-
+      // 1. 全ドキュメントをパースし、ペイロード内の送信時刻昇順に整列する
       snapshot.docs.forEach(doc => {
         const data = doc.data();
         if (!data.payload) return;
@@ -225,7 +210,7 @@ export default function AdminView({ onGoBack }) {
         const timestamp = parseInt(tsStr) || serverTs;
         const message = messageText || '';
 
-        const logEntry = {
+        parsedLogs.push({
           id: doc.id,
           userId,
           userName,
@@ -234,13 +219,42 @@ export default function AdminView({ onGoBack }) {
           lng,
           timestamp,
           message
-        };
-        parsedLogs.push(logEntry);
+        });
+      });
+
+      parsedLogs.sort((a, b) => a.timestamp - b.timestamp);
+
+      // 2. 各ユーザーの現在セッション開始時刻を算出 (ST05は除外、ST06でリセット、途中の現在地報告ST01では上書きしない)
+      const SESSION_GAP_MS = 12 * 60 * 60 * 1000;
+      const userSessionStartTimes = {};
+      const userLastActivityTime = {};
+
+      parsedLogs.forEach(log => {
+        if (log.statusCode === 'ST05') return;
+        const uId = log.userId;
+
+        if (log.statusCode === 'ST06') {
+          userSessionStartTimes[uId] = null;
+          userLastActivityTime[uId] = log.timestamp;
+          return;
+        }
+
+        const prevTime = userLastActivityTime[uId] || 0;
+        const isNewSessionAfterGap = prevTime > 0 && (log.timestamp - prevTime) > SESSION_GAP_MS;
+        if (userSessionStartTimes[uId] == null || isNewSessionAfterGap) {
+          userSessionStartTimes[uId] = log.timestamp;
+        }
+        userLastActivityTime[uId] = log.timestamp;
+      });
+
+      // 3. ソート済みログから軌跡と最新ステータスを構築
+      parsedLogs.forEach(log => {
+        const { userId, userName, statusCode, lat, lng, timestamp, message } = log;
 
         // 危険箇所 (ST05) は地図ピン専用の共有マーカーであるため、軌跡線や団員のアクティブ活動ステータス判定からは除外する
         if (statusCode !== 'ST05') {
-          // 最新の捜索開始(ST01)時刻以降のポイントのみを軌跡に追加 (過去の古い遠隔軌跡線の完全カット)
-          const sessionStart = userSessionStartTimes[userId] || 0;
+          // 現在セッション開始時刻以降のポイントのみを軌跡に追加 (過去の古い遠隔軌跡線の完全カット)
+          const sessionStart = userSessionStartTimes[userId] ?? 0;
           if (timestamp >= sessionStart) {
             if (!tracksMap[userId]) {
               tracksMap[userId] = {
@@ -266,7 +280,7 @@ export default function AdminView({ onGoBack }) {
         }
       });
 
-      setLogs(parsedLogs.reverse()); // 画面表示用は最新が上
+      setLogs([...parsedLogs].reverse()); // 画面表示用は最新が上 (元配列は破壊しない)
       
       // 軌跡および名前ラベルも、現在アクティブな団員（下山開始「ST06」や12時間以上通信途絶していない人）のみに絞り込む
       const activeTracks = Object.values(tracksMap).filter(track => {
@@ -300,7 +314,7 @@ export default function AdminView({ onGoBack }) {
         const isActive = activeUserIds.has(log.userId);
         if (!isActive) return false;
 
-        const sessionStartTime = userSessionStartTimes[log.userId] || 0;
+        const sessionStartTime = userSessionStartTimes[log.userId] ?? 0;
         return log.timestamp >= sessionStartTime;
       });
 

@@ -100,59 +100,85 @@ export default function MemberView({ onGoBack }) {
       // タイムスタンプで昇順にソート (時系列順)
       parsedLogs.sort((a, b) => a.timestamp - b.timestamp);
 
-      // 各ログのパース処理
+      // 各ユーザーの現在セッション開始時刻を算出 (ST05は除外、ST06でリセット、途中の現在地報告ST01では上書きしない)
+      const SESSION_GAP_MS = 12 * 60 * 60 * 1000;
+      const userSessionStartTimes = {};
+      const userLastActivityTime = {};
+
       parsedLogs.forEach(log => {
-        // 報告ピン (ST02, ST03, ST04, ST05) は共有ピンリストへ追加 (本部での削除にリアルタイム完全連動)
-        if (['ST02', 'ST03', 'ST04', 'ST05'].includes(log.statusCode)) {
-          dangerMarkers.push({
-            id: log.id,
-            lat: log.lat,
-            lng: log.lng,
-            statusCode: log.statusCode,
-            userName: log.userName
-          });
+        if (log.statusCode === 'ST05') return;
+        const uId = log.userId;
+
+        if (log.statusCode === 'ST06') {
+          userSessionStartTimes[uId] = null;
+          userLastActivityTime[uId] = log.timestamp;
+          return;
         }
 
-        // 軌跡を追加 (自分を含む全員分)
-        if (!tracksMap[log.userId]) {
-          tracksMap[log.userId] = {
-            userId: log.userId,
-            userName: log.userName,
-            points: []
-          };
+        const prevTime = userLastActivityTime[uId] || 0;
+        const isNewSessionAfterGap = prevTime > 0 && (log.timestamp - prevTime) > SESSION_GAP_MS;
+        if (userSessionStartTimes[uId] == null || isNewSessionAfterGap) {
+          userSessionStartTimes[uId] = log.timestamp;
         }
-        tracksMap[log.userId].userName = log.userName;
-        tracksMap[log.userId].points.push({ lat: log.lat, lng: log.lng, timestamp: log.timestamp });
-
-        // 最新ステータスの追従
-        latestMembers[log.userId] = {
-          userId: log.userId,
-          userName: log.userName,
-          statusCode: log.statusCode,
-          lastSync: log.timestamp
-        };
+        userLastActivityTime[uId] = log.timestamp;
       });
 
-      // 最新の「捜索開始 (ST01)」のタイムスタンプを取得 (過去セッションのゴミデータ混入防止)
-      const userSessionStartTimes = {};
+      // 各ログのパース処理
       parsedLogs.forEach(log => {
-        if (log.statusCode === 'ST01') {
-          userSessionStartTimes[log.userId] = log.timestamp;
+        // 危険箇所 (ST05) は地図ピン専用の共有マーカーであるため、軌跡線や団員のアクティブ活動ステータス判定からは除外する
+        if (log.statusCode !== 'ST05') {
+          const sessionStart = userSessionStartTimes[log.userId] ?? 0;
+          if (log.timestamp >= sessionStart) {
+            if (!tracksMap[log.userId]) {
+              tracksMap[log.userId] = {
+                userId: log.userId,
+                userName: log.userName,
+                points: []
+              };
+            }
+            tracksMap[log.userId].userName = log.userName;
+            tracksMap[log.userId].points.push({ lat: log.lat, lng: log.lng, timestamp: log.timestamp });
+          }
+
+          // 最新ステータスの追従
+          latestMembers[log.userId] = {
+            userId: log.userId,
+            userName: log.userName,
+            statusCode: log.statusCode,
+            lastSync: log.timestamp
+          };
         }
       });
 
       // アクティブな団員 (下山終了 ST06 でなく、かつ12時間以内に同期あり) の軌跡のみに絞り込む
-      const activeTracks = Object.values(tracksMap).filter(track => {
-        const info = latestMembers[track.userId];
-        if (!info) return false;
-        if (info.statusCode === 'ST06') return false;
-        const isTimeout = (Date.now() - info.lastSync) > 12 * 60 * 60 * 1000;
-        if (isTimeout) return false;
+      const activeUserIds = new Set(
+        Object.values(latestMembers)
+          .filter(m => {
+            if (m.statusCode === 'ST06') return false;
+            const isTimeout = (Date.now() - m.lastSync) > 12 * 60 * 60 * 1000;
+            if (isTimeout) return false;
+            return true;
+          })
+          .map(m => m.userId)
+      );
 
-        // 過去セッションの古い軌跡点は除外して最新セッション分のみ描画
-        const sessionStartTime = userSessionStartTimes[track.userId] || 0;
-        track.points = track.points.filter(p => p.timestamp >= sessionStartTime);
-        return track.points.length > 0;
+      const activeTracks = Object.values(tracksMap).filter(track => activeUserIds.has(track.userId));
+
+      // 報告ピン (ST02, ST03, ST04, ST05) の抽出 (ST05は常時表示、ST02〜04はアクティブ団員の現セッション分のみ)
+      parsedLogs.forEach(log => {
+        if (!['ST02', 'ST03', 'ST04', 'ST05'].includes(log.statusCode)) return;
+        if (log.statusCode !== 'ST05') {
+          if (!activeUserIds.has(log.userId)) return;
+          const sessionStartTime = userSessionStartTimes[log.userId] ?? 0;
+          if (log.timestamp < sessionStartTime) return;
+        }
+        dangerMarkers.push({
+          id: log.id,
+          lat: log.lat,
+          lng: log.lng,
+          statusCode: log.statusCode,
+          userName: log.userName
+        });
       });
 
       setSharedDangerMarkers(dangerMarkers);
@@ -433,16 +459,16 @@ export default function MemberView({ onGoBack }) {
     if (template.code === 'ST01') {
       if (!isSearching) {
         setIsSearching(true);
+        // 最新のセッション開始時刻を保存
+        localStorage.setItem('search_session_start_time', Date.now().toString());
+        
+        // ローカル軌跡履歴をリセットして再スタート
+        setMyPath([]);
+        localStorage.removeItem('search_my_path');
+        
+        // 新規捜索開始時のみ、過去の危険ピン以外のローカルログを一掃する
+        setMyReports(prev => prev.filter(r => r.statusCode === 'ST05'));
       }
-      // 最新のセッション開始時刻を保存
-      localStorage.setItem('search_session_start_time', Date.now().toString());
-      
-      // ローカル軌跡履歴をリセットして再スタート
-      setMyPath([]);
-      localStorage.removeItem('search_my_path');
-      
-      // 再び活動開始（捜索開始）した際にも、念のため過去の危険ピン以外のローカルログを確実に一掃する
-      setMyReports(prev => prev.filter(r => r.statusCode === 'ST05'));
     } else if (template.code === 'ST06') {
       setIsSearching(false);
       setActiveAlert(null); // 指示アラート表示を即座に完全解除
