@@ -306,8 +306,13 @@ export default function MemberView({ onGoBack }) {
   };
 
   const unlockAudio = () => {
-    if (window.sharedAudioCtx) return;
     try {
+      if (window.sharedAudioCtx) {
+        if (window.sharedAudioCtx.state === 'suspended') {
+          window.sharedAudioCtx.resume().catch(() => {});
+        }
+        return;
+      }
       const AudioContext = window.AudioContext || window.webkitAudioContext;
       const ctx = new AudioContext();
       // iOS自動再生制限解除のためのダミー無音再生
@@ -317,12 +322,60 @@ export default function MemberView({ onGoBack }) {
       source.connect(ctx.destination);
       source.start(0);
       if (ctx.state === 'suspended') {
-        ctx.resume();
+        ctx.resume().catch(() => {});
       }
       window.sharedAudioCtx = ctx;
       console.log("Audio context unlocked successfully.");
     } catch (e) {
       console.error("Failed to unlock audio context:", e);
+    }
+  };
+
+  // ボタン押下時の操作確認プッシュ音 (完全オフライン動作・Web Audio API合成)
+  const playButtonSound = (type = 'action') => {
+    try {
+      const AudioContext = window.AudioContext || window.webkitAudioContext;
+      if (!AudioContext) return;
+      let ctx = window.sharedAudioCtx;
+      if (!ctx) {
+        ctx = new AudioContext();
+        window.sharedAudioCtx = ctx;
+      }
+
+      const triggerTone = () => {
+        const now = ctx.currentTime;
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sine';
+
+        if (type === 'action') {
+          osc.frequency.setValueAtTime(1320, now);
+          gain.gain.setValueAtTime(0.001, now);
+          gain.gain.linearRampToValueAtTime(0.5, now + 0.005);
+          gain.gain.exponentialRampToValueAtTime(0.001, now + 0.08);
+          osc.connect(gain);
+          gain.connect(ctx.destination);
+          osc.start(now);
+          osc.stop(now + 0.085);
+        } else {
+          osc.frequency.setValueAtTime(1046.5, now);
+          gain.gain.setValueAtTime(0.001, now);
+          gain.gain.linearRampToValueAtTime(0.3, now + 0.004);
+          gain.gain.exponentialRampToValueAtTime(0.001, now + 0.055);
+          osc.connect(gain);
+          gain.connect(ctx.destination);
+          osc.start(now);
+          osc.stop(now + 0.06);
+        }
+      };
+
+      if (ctx.state === 'suspended') {
+        ctx.resume().then(triggerTone).catch(() => {});
+      } else {
+        triggerTone();
+      }
+    } catch (e) {
+      console.warn("Failed to play button sound:", e);
     }
   };
 
@@ -395,6 +448,7 @@ export default function MemberView({ onGoBack }) {
   // 手動での再送試行処理 (結果の画面通知付き)
   const handleManualRetry = async () => {
     if (isRetrying) return;
+    playButtonSound('action');
     setIsRetrying(true);
     showToast("衛星・通信の疎通テスト中...");
     
@@ -444,6 +498,7 @@ export default function MemberView({ onGoBack }) {
   // 巨大報告ボタン押下時の処理
   const handleReport = (template) => {
     unlockAudio(); // 音声をアンロック
+    playButtonSound('action'); // 確認プッシュ音
     if (!userName) {
       alert("所属記入欄に捜索班又は分団名を入力してください。");
       return;
@@ -509,7 +564,10 @@ export default function MemberView({ onGoBack }) {
             {onGoBack && (
               <button
                 type="button"
-                onClick={onGoBack}
+                onClick={() => {
+                  playButtonSound('ui');
+                  onGoBack();
+                }}
                 className="p-2 bg-gray-800 hover:bg-gray-700 active:scale-95 rounded-xl transition-all text-gray-400 hover:text-white"
                 title="選択画面に戻る"
               >
@@ -561,6 +619,7 @@ export default function MemberView({ onGoBack }) {
             </div>
             <button
               onClick={async () => {
+                playButtonSound('ui');
                 const res = await requestNotificationPermission();
                 setNotifPermission(res);
               }}
@@ -610,6 +669,7 @@ export default function MemberView({ onGoBack }) {
               disabled={!isSearching || !messageText.trim()}
               onClick={() => {
                 if (!messageText.trim()) return;
+                playButtonSound('action');
                 // 捜索中のみ送信可能（isSearchingは常にtrue）
                 sendPayload('ST01', true);
               }}
@@ -706,6 +766,7 @@ export default function MemberView({ onGoBack }) {
                 memberTracks={mergedMemberTracks} 
                 reportMarkers={mergedMarkers} 
                 onDeleteMarker={handleDeleteMyReport} 
+                onButtonPress={() => playButtonSound('ui')}
               />
             </div>
           );
@@ -797,21 +858,30 @@ export default function MemberView({ onGoBack }) {
       {/* フッターナビゲーション */}
       <footer className="bg-gray-900 border-t border-gray-800 grid grid-cols-4 text-center z-10">
         <button 
-          onClick={() => setActiveTab('report')}
+          onClick={() => {
+            playButtonSound('ui');
+            setActiveTab('report');
+          }}
           className={`py-4 flex flex-col items-center gap-1 font-black transition-all ${activeTab === 'report' ? 'text-rescue-500 bg-gray-950' : 'text-gray-400'}`}
         >
           <Play size={18} />
           <span className="text-[9px]">活動報告</span>
         </button>
         <button 
-          onClick={() => setActiveTab('map')}
+          onClick={() => {
+            playButtonSound('ui');
+            setActiveTab('map');
+          }}
           className={`py-4 flex flex-col items-center gap-1 font-black transition-all ${activeTab === 'map' ? 'text-rescue-500 bg-gray-950' : 'text-gray-400'}`}
         >
           <MapPin size={18} />
           <span className="text-[9px]">地図</span>
         </button>
         <button 
-          onClick={() => setActiveTab('messages')}
+          onClick={() => {
+            playButtonSound('ui');
+            setActiveTab('messages');
+          }}
           className={`py-4 flex flex-col items-center gap-1 font-black transition-all relative ${activeTab === 'messages' ? 'text-rescue-500 bg-gray-950' : 'text-gray-400'}`}
         >
           <Mail size={18} />
@@ -821,7 +891,10 @@ export default function MemberView({ onGoBack }) {
           )}
         </button>
         <button 
-          onClick={() => setActiveTab('queue')}
+          onClick={() => {
+            playButtonSound('ui');
+            setActiveTab('queue');
+          }}
           className={`py-4 flex flex-col items-center gap-1 font-black transition-all relative ${activeTab === 'queue' ? 'text-rescue-500 bg-gray-950' : 'text-gray-400'}`}
         >
           <Send size={18} />

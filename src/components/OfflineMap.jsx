@@ -46,7 +46,7 @@ const MARKER_STYLE_MAP = {
   'ST05': { text: '危険', color: 'bg-purple-600 text-white border-white', arrowColor: 'border-t-purple-600' }
 };
 
-export default function OfflineMap({ currentPosition, memberTracks = [], reportMarkers = [], onDeleteMarker, centerTarget }) {
+export default function OfflineMap({ currentPosition, memberTracks = [], reportMarkers = [], onDeleteMarker, centerTarget, onButtonPress }) {
   const mapContainer = useRef(null);
   const map = useRef(null);
   const marker = useRef(null);
@@ -415,6 +415,7 @@ export default function OfflineMap({ currentPosition, memberTracks = [], reportM
   // 地図の事前ダウンロード (一括キャッシュ)
   const downloadOmuraMap = async () => {
     if (downloading) return;
+    if (onButtonPress) onButtonPress();
 
     // 事前の書き込み診断 (シークレットモードや空き容量チェック)
     try {
@@ -505,6 +506,7 @@ export default function OfflineMap({ currentPosition, memberTracks = [], reportM
   };
 
   const handleClearCache = async () => {
+    if (onButtonPress) onButtonPress();
     if (window.confirm("保存したオフライン用地図データを全て削除しますか？\n（山に入る前はWi-Fiで再ダウンロードが必要になります）")) {
       await clearTileCache();
       localStorage.removeItem('search_cached_tile_count');
