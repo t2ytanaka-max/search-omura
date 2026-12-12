@@ -218,6 +218,18 @@ export default function OfflineMap({ currentPosition, memberTracks = [], reportM
     }
   }, [cachedTilesMap]); // キャッシュがロードされたら地図を再初期化または追従
 
+  // コンテナサイズ変更時に地図キャンバスをリアルタイム追従リサイズ (PC分割ドラッグ等に対応)
+  useEffect(() => {
+    if (!mapContainer.current || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => {
+      if (map.current) {
+        map.current.resize();
+      }
+    });
+    observer.observe(mapContainer.current);
+    return () => observer.disconnect();
+  }, []);
+
   // 外部からの指定座標へのスムーズ移動 (「地図で位置を確認」押下時)
   useEffect(() => {
     if (map.current && isStyleLoaded && centerTarget && typeof centerTarget.lat === 'number' && typeof centerTarget.lng === 'number') {

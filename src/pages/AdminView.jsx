@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Users, Send, LayoutDashboard, MessageSquare, RefreshCw, Radio, LogOut, Trash2, ChevronDown, ChevronUp, Bell, MapPin } from 'lucide-react';
+import { Users, Send, LayoutDashboard, MessageSquare, RefreshCw, Radio, LogOut, Trash2, ChevronDown, ChevronUp, ChevronLeft, ChevronRight, Bell, MapPin } from 'lucide-react';
 import OfflineMap from '../components/OfflineMap';
 import { collection, query, onSnapshot, orderBy, addDoc, serverTimestamp, getDocs, deleteDoc, doc } from 'firebase/firestore';
 import { db } from '../lib/firebase';
@@ -37,11 +37,80 @@ export default function AdminView({ onGoBack }) {
   const [reportMarkers, setReportMarkers] = useState([]); // 報告されたマーカー(要救助者発見、危険箇所など)
   const [notifPermission, setNotifPermission] = useState(() => getNotificationPermission());
   const [showClearLogsModal, setShowClearLogsModal] = useState(false); // 受信履歴一括削除2択モーダル
+  const [isDesktop, setIsDesktop] = useState(() => (typeof window !== 'undefined' ? window.innerWidth >= 768 : false));
+  const [sidebarWidth, setSidebarWidth] = useState(() => {
+    try {
+      const saved = parseInt(localStorage.getItem('admin_sidebar_width') || '340', 10);
+      return (!isNaN(saved) && saved >= 240 && saved <= 800) ? saved : 340;
+    } catch (e) {
+      return 340;
+    }
+  });
+  const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
+  const [isResizing, setIsResizing] = useState(false);
+  const sidebarWidthRef = useRef(sidebarWidth);
 
   const monitorStartTime = useRef(Date.now());
   const isLoadedRef = useRef(false);
 
   const pendingMessageAlertRef = useRef(null);
+
+  // 画面幅のデスクトップ/モバイル判定を同期
+  useEffect(() => {
+    const handleWindowResize = () => {
+      setIsDesktop(window.innerWidth >= 768);
+    };
+    window.addEventListener('resize', handleWindowResize);
+    return () => window.removeEventListener('resize', handleWindowResize);
+  }, []);
+
+  // PC用：分割バーのマウス／タッチドラッグによるサイドバー幅リサイズ
+  useEffect(() => {
+    if (!isResizing) return;
+
+    document.body.style.cursor = 'col-resize';
+    document.body.style.userSelect = 'none';
+
+    const updateWidthFromClientX = (clientX) => {
+      const minWidth = 240;
+      const maxWidth = Math.max(280, Math.min(window.innerWidth - 320, Math.floor(window.innerWidth * 0.7)));
+      const clamped = Math.min(Math.max(clientX, minWidth), maxWidth);
+      sidebarWidthRef.current = clamped;
+      setSidebarWidth(clamped);
+      setIsSidebarCollapsed(false);
+    };
+
+    const handleMouseMove = (e) => {
+      updateWidthFromClientX(e.clientX);
+    };
+    const handleTouchMove = (e) => {
+      if (e.touches && e.touches[0]) {
+        updateWidthFromClientX(e.touches[0].clientX);
+      }
+    };
+    const finishResize = () => {
+      try {
+        localStorage.setItem('admin_sidebar_width', String(sidebarWidthRef.current));
+      } catch (e) {
+        // localStorage失敗は無視
+      }
+      setIsResizing(false);
+    };
+
+    window.addEventListener('mousemove', handleMouseMove);
+    window.addEventListener('mouseup', finishResize);
+    window.addEventListener('touchmove', handleTouchMove, { passive: true });
+    window.addEventListener('touchend', finishResize);
+
+    return () => {
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+      window.removeEventListener('mousemove', handleMouseMove);
+      window.removeEventListener('mouseup', finishResize);
+      window.removeEventListener('touchmove', handleTouchMove);
+      window.removeEventListener('touchend', finishResize);
+    };
+  }, [isResizing]);
 
   useEffect(() => {
     requestNotificationPermission();
@@ -476,7 +545,7 @@ export default function AdminView({ onGoBack }) {
     <div 
       onClick={unlockAudio}
       onTouchStart={unlockAudio}
-      className="flex flex-col md:flex-row h-[100dvh] w-full bg-gray-950 text-white overflow-hidden relative"
+      className="flex flex-col h-[100dvh] w-full bg-gray-950 text-white overflow-hidden relative"
     >
       
       {/* スリープ・ロック時通知許可案内バナー */}
@@ -503,7 +572,7 @@ export default function AdminView({ onGoBack }) {
       )}
       
       {/* モバイル用タブヘッダー (PCでは非表示) */}
-      <div className="md:hidden flex items-center bg-gray-900 border-b border-gray-800 z-30 px-2 w-full">
+      <div className="md:hidden flex items-center bg-gray-900 border-b border-gray-800 z-30 px-2 w-full shrink-0">
         {onGoBack && (
           <button
             type="button"
@@ -537,8 +606,14 @@ export default function AdminView({ onGoBack }) {
         </button>
       </div>
 
+      {/* メイン分割コンテナ (PCは横並び・リサイズ可能、モバイルはタブ切替) */}
+      <div className="flex-1 flex flex-col md:flex-row min-h-0 w-full relative overflow-hidden">
+
       {/* サイドバー（ステータス＆コントロール） */}
-      <aside className={`${activeTab === 'control' ? 'flex' : 'hidden'} md:flex md:w-80 w-full bg-gray-900 border-r border-gray-800 flex-col z-20 shadow-2xl flex-1 md:h-full overflow-hidden`}>
+      <aside
+        style={isDesktop && !isSidebarCollapsed ? { width: `${sidebarWidth}px` } : undefined}
+        className={`${activeTab === 'control' ? 'flex' : 'hidden'} ${isSidebarCollapsed ? 'md:hidden' : 'md:flex'} flex-1 md:flex-none w-full bg-gray-900 border-r border-gray-800 flex-col z-20 shadow-2xl md:h-full overflow-hidden shrink-0`}
+      >
         {/* ヘッダー */}
         <div className="hidden md:block p-6 border-b border-gray-800">
           <div className="flex justify-between items-center w-full">
@@ -706,8 +781,50 @@ export default function AdminView({ onGoBack }) {
 
       </aside>
 
+      {/* PC専用：ドラッグ分割ハンドル＆ワンクリック折りたたみボタン */}
+      {!isSidebarCollapsed && (
+        <div
+          onMouseDown={(e) => {
+            e.preventDefault();
+            setIsResizing(true);
+          }}
+          onTouchStart={() => setIsResizing(true)}
+          title="左右にドラッグして指令画面と地図の幅を調整"
+          className={`hidden md:flex flex-col items-center justify-center w-2.5 shrink-0 cursor-col-resize relative z-30 border-r border-gray-800 transition-colors ${
+            isResizing ? 'bg-rescue-500' : 'bg-gray-900 hover:bg-rescue-500/70'
+          }`}
+        >
+          <div className="w-1 h-14 rounded-full bg-gray-500 pointer-events-none" />
+          <button
+            type="button"
+            onMouseDown={(e) => e.stopPropagation()}
+            onTouchStart={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              setIsSidebarCollapsed(true);
+            }}
+            title="指令画面を隠して地図を全画面表示"
+            className="absolute -right-5 top-1/2 -translate-y-1/2 w-5 h-12 bg-gray-900/95 hover:bg-rescue-500 text-gray-300 hover:text-white border border-gray-700 border-l-0 rounded-r-lg flex items-center justify-center shadow-lg cursor-pointer transition-colors"
+          >
+            <ChevronLeft size={14} />
+          </button>
+        </div>
+      )}
+
       {/* 地図エリア：モバイルでは地図タブ選択時のみ表示 */}
-      <main className={`${activeTab === 'map' ? 'block' : 'hidden'} md:block flex-1 relative bg-gray-950 h-full`}>
+      <main className={`${activeTab === 'map' ? 'block' : 'hidden'} md:block flex-1 min-w-0 relative bg-gray-950 h-full ${isResizing ? 'pointer-events-none' : ''}`}>
+        {/* 折りたたみ時の再展開ボタン (PCのみ) */}
+        {isSidebarCollapsed && (
+          <button
+            type="button"
+            onClick={() => setIsSidebarCollapsed(false)}
+            title="指令画面を再表示"
+            className="hidden md:flex items-center gap-1 px-2.5 py-2.5 bg-gray-900/95 hover:bg-rescue-500 text-white text-xs font-black border border-gray-700 border-l-0 rounded-r-xl shadow-2xl absolute left-0 top-1/2 -translate-y-1/2 z-30 cursor-pointer transition-colors"
+          >
+            <ChevronRight size={15} className="text-rescue-400" />
+            <span>指令</span>
+          </button>
+        )}
         <OfflineMap memberTracks={memberTracks} reportMarkers={reportMarkers} onDeleteMarker={handleDeleteMarker} centerTarget={mapCenterTarget} />
       </main>
 
@@ -772,6 +889,8 @@ export default function AdminView({ onGoBack }) {
             <p className="text-center text-gray-400 py-6 text-xs font-black">受信履歴なし</p>
           )}
         </div>
+      </div>
+
       </div>
 
       {/* 現場からの伝達事項・緊急報告ポップアップモーダル */}
