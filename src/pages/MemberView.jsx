@@ -8,6 +8,7 @@ import ReportAlertModal from '../components/ReportAlertModal';
 import { useSyncQueue } from '../hooks/useSyncQueue';
 import { addToQueue, getQueue, clearMessages } from '../lib/db';
 import { STATUS_NAME_MAP, unlockAudio, playButtonSound, playReportAlertSound, triggerReportVibration } from '../lib/audio';
+import { subscribeToWebPush } from '../lib/pushSubscription';
 
 import { requestNotificationPermission, getNotificationPermission, sendOSNotification, warmupServiceWorker } from '../lib/notification';
 
@@ -56,10 +57,13 @@ export default function MemberView({ onGoBack }) {
     localStorage.setItem('search_my_reports', JSON.stringify(myReports));
   }, [myReports]);
 
-  // アプリ起動時に Service Worker 通知エンジンを即座にウォームアップ (1回目のスリープ通知遅延を防止)
+  // アプリ起動時に Service Worker 通知エンジンを即座にウォームアップし、許可済みならWeb Push購読を最新化
   useEffect(() => {
     warmupServiceWorker();
-  }, []);
+    if (getNotificationPermission() === 'granted') {
+      subscribeToWebPush({ role: 'leader', userId });
+    }
+  }, [userId]);
 
   const [memberTracks, setMemberTracks] = useState([]); // 他の班の軌跡データ (ST01〜ST04, ST06)
   const [sharedDangerMarkers, setSharedDangerMarkers] = useState([]); // 他の班からも共有された危険箇所ピン (ST05)
@@ -148,7 +152,7 @@ export default function MemberView({ onGoBack }) {
                 sendOSNotification(
                   `🚨 他班からの報告: ${uName} (${statusLabel})`,
                   message ? `「${message}」` : `${uName}より【${statusLabel}】が届きました。`,
-                  { data: { id: docId } }
+                  { tag: `report-${docId}`, data: { id: docId } }
                 );
                 setActiveReportAlert(alertPayload);
                 if (document.visibilityState !== 'visible') {
@@ -442,6 +446,7 @@ export default function MemberView({ onGoBack }) {
       }
       // スマホがスリープ/画面オフ中であっても画面ロック上に通知バナー＋強力振動でお知らせ
       sendOSNotification("🚨 本部からの緊急指示", newInstructionMsg.text, {
+        tag: `inst-${newInstructionMsg.id}`,
         vibrate: [1500, 200, 1500, 200, 1500, 200, 3000],
         data: { id: newInstructionMsg.id }
       });
@@ -705,6 +710,9 @@ export default function MemberView({ onGoBack }) {
                 playButtonSound('ui');
                 const res = await requestNotificationPermission();
                 setNotifPermission(res);
+                if (res === 'granted') {
+                  subscribeToWebPush({ role: 'leader', userId });
+                }
               }}
               className="py-1 px-2.5 bg-yellow-400 hover:bg-yellow-500 active:scale-95 text-black text-[10px] font-black rounded-lg shrink-0 transition-all shadow"
             >

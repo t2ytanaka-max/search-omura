@@ -4,6 +4,7 @@ import OfflineMap from '../components/OfflineMap';
 import { collection, query, onSnapshot, orderBy, addDoc, serverTimestamp, getDocs, deleteDoc, doc } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import { sendOSNotification, requestNotificationPermission, getNotificationPermission } from '../lib/notification';
+import { subscribeToWebPush, triggerServerPush } from '../lib/pushSubscription';
 
 const STATUS_MAP = {
   'ST01': { text: '捜索中', color: 'text-white bg-blue-600 border border-blue-500' },
@@ -113,7 +114,12 @@ export default function AdminView({ onGoBack }) {
   }, [isResizing]);
 
   useEffect(() => {
-    requestNotificationPermission();
+    requestNotificationPermission().then((res) => {
+      setNotifPermission(res);
+      if (res === 'granted') {
+        subscribeToWebPush({ role: 'admin', userId: 'admin' });
+      }
+    });
   }, []);
 
   // 本部画面がスリープ復帰時（画面点灯時）に未確認現場報告があれば即座にチャイム音＋ポップアップ表示
@@ -253,7 +259,7 @@ export default function AdminView({ onGoBack }) {
                 sendOSNotification(
                   `🚨 現場報告: ${uName} (${STATUS_NAME_MAP[stCode] || '活動報告'})`,
                   message ? `「${message}」` : `${uName}様より【${STATUS_NAME_MAP[stCode] || '報告'}】が届きました。`,
-                  { data: { id: change.doc.id } }
+                  { tag: `report-${change.doc.id}`, data: { id: change.doc.id } }
                 );
                 setActiveMessageAlert(alertPayload);
                 if (document.visibilityState !== 'visible') {
@@ -449,10 +455,19 @@ export default function AdminView({ onGoBack }) {
 
     setStatusMessage('送信中...');
     try {
-      await addDoc(collection(db, 'instructions'), {
-        text: instructionText,
+      const sentText = instructionText;
+      const docRef = await addDoc(collection(db, 'instructions'), {
+        text: sentText,
         target: targetMember,
         timestamp: serverTimestamp()
+      });
+      triggerServerPush({
+        type: 'instruction',
+        target: targetMember,
+        title: '🚨 本部からの緊急指示',
+        body: sentText,
+        url: '/member',
+        tag: `inst-${docRef.id}`
       });
       setInstructionText('');
       setStatusMessage('指示を送信しました（団員の端末で強アラームが作動します）');
@@ -561,6 +576,9 @@ export default function AdminView({ onGoBack }) {
                 onClick={async () => {
                   const res = await requestNotificationPermission();
                   setNotifPermission(res);
+                  if (res === 'granted') {
+                    subscribeToWebPush({ role: 'admin', userId: 'admin' });
+                  }
                 }}
                 className="px-3 py-1 bg-yellow-400 text-black rounded-lg font-black hover:bg-yellow-300 active:scale-95 transition-all shadow cursor-pointer text-xs shrink-0"
               >

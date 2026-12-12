@@ -39,7 +39,8 @@ self.addEventListener('fetch', (event) => {
   if (
     url.hostname.includes('firebase') || 
     url.hostname.includes('googleapis') ||
-    url.hostname.includes('cyberjapandata')
+    url.hostname.includes('cyberjapandata') ||
+    url.pathname.startsWith('/api/')
   ) {
     return;
   }
@@ -96,12 +97,15 @@ self.addEventListener('push', (event) => {
     icon: '/icon.png',
     badge: '/icon.png',
     vibrate: [1000, 300, 1000, 300, 1000, 300, 1000],
-    tag: 'push-alert-' + Date.now(),
+    tag: data.tag || ('push-alert-' + Date.now()),
     renotify: true,
     requireInteraction: true, // 画面点灯＆ユーザー操作まで固定表示
     silent: false,
     timestamp: Date.now(),
-    data: data
+    data: {
+      ...data,
+      url: data.url || '/'
+    }
   };
 
   event.waitUntil(
@@ -112,15 +116,16 @@ self.addEventListener('push', (event) => {
 // ロック画面・スリープ中の通知タップ時にアプリを最前面表示
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
+  const targetUrl = (event.notification.data && event.notification.data.url) || '/';
   event.waitUntil(
     clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {
       for (const client of clientList) {
-        if (client.url.includes('/') && 'focus' in client) {
+        if ('focus' in client) {
           return client.focus();
         }
       }
       if (clients.openWindow) {
-        return clients.openWindow('/');
+        return clients.openWindow(targetUrl);
       }
     })
   );

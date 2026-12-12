@@ -2,6 +2,8 @@ import { useState, useEffect, useRef } from 'react';
 import { collection, addDoc, query, onSnapshot, orderBy, limit, serverTimestamp, setDoc, doc } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import { getQueue, removeFromQueue, addMessage, getMessages, clearOldMessages, clearMessages, deleteMessage } from '../lib/db';
+import { triggerServerPush } from '../lib/pushSubscription';
+import { STATUS_NAME_MAP } from '../lib/audio';
 
 export const useSyncQueue = (userId, onNewInstruction) => {
   const [isOnline, setIsOnline] = useState(navigator.onLine);
@@ -140,7 +142,25 @@ export const useSyncQueue = (userId, onNewInstruction) => {
         const sendPromise = setDoc(doc(db, 'search_logs', docId), {
           payload: item.data,
           timestamp: serverTimestamp()
-        }).then(() => 'success').catch((err) => {
+        }).then(() => {
+          // 10分おき足跡(ST00)以外の手動報告・メッセージはサーバープッシュ通知もトリガー
+          const uName = payloadParts[1] || '団員';
+          const stCode = payloadParts[2] || '';
+          const message = payloadParts[6] || '';
+          if (stCode && stCode !== 'ST00') {
+            const statusLabel = STATUS_NAME_MAP[stCode] || '活動報告';
+            triggerServerPush({
+              type: 'report',
+              senderUserId: uId,
+              statusCode: stCode,
+              title: `🚨 活動報告: ${uName} (${statusLabel})`,
+              body: message ? `「${message}」` : `${uName}より【${statusLabel}】が届きました。`,
+              url: '/',
+              tag: `report-${docId}`
+            });
+          }
+          return 'success';
+        }).catch((err) => {
           console.warn("setDoc send error:", err);
           return 'error';
         });

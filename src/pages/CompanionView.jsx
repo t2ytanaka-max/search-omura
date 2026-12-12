@@ -30,6 +30,7 @@ import {
   sendOSNotification,
   warmupServiceWorker
 } from '../lib/notification';
+import { subscribeToWebPush } from '../lib/pushSubscription';
 
 const READ_STORAGE_KEY = 'companion_read_instruction_ids';
 
@@ -80,9 +81,12 @@ export default function CompanionView({ onGoBack }) {
     setReadInstructionIds(prev => (prev.includes(instId) ? prev : [...prev, instId]));
   };
 
-  // Service Worker ウォームアップと通信状態監視
+  // Service Worker ウォームアップ、Web Push購読最新化、通信状態監視
   useEffect(() => {
     warmupServiceWorker();
+    if (getNotificationPermission() === 'granted') {
+      subscribeToWebPush({ role: 'companion', userId: 'companion' });
+    }
 
     const handleOnline = () => setIsOnline(true);
     const handleOffline = () => setIsOnline(false);
@@ -176,7 +180,7 @@ export default function CompanionView({ onGoBack }) {
                 sendOSNotification(
                   `🚨 活動報告: ${uName} (${statusLabel})`,
                   message ? `「${message}」` : `${uName}より【${statusLabel}】が届きました。`,
-                  { data: { id: docId } }
+                  { tag: `report-${docId}`, data: { id: docId } }
                 );
                 setActiveReportAlert(alertPayload);
                 if (document.visibilityState !== 'visible') {
@@ -388,6 +392,7 @@ export default function CompanionView({ onGoBack }) {
                 pendingInstructionRef.current = newMsg;
               }
               sendOSNotification('🚨 本部からの全体指示', newMsg.text, {
+                tag: `inst-${docId}`,
                 vibrate: [1500, 200, 1500, 200, 1500, 200, 3000],
                 data: { id: docId }
               });
@@ -524,6 +529,9 @@ export default function CompanionView({ onGoBack }) {
                 playButtonSound('ui');
                 const res = await requestNotificationPermission();
                 setNotifPermission(res);
+                if (res === 'granted') {
+                  subscribeToWebPush({ role: 'companion', userId: 'companion' });
+                }
               }}
               className="py-1 px-2.5 bg-yellow-400 hover:bg-yellow-500 active:scale-95 text-black text-[10px] font-black rounded-lg shrink-0 transition-all shadow"
             >
