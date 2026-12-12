@@ -155,10 +155,12 @@ export default function AdminView({ onGoBack }) {
             const parts = data.payload.split(',');
             if (parts.length >= 6) {
               const ts = parseInt(parts[5]);
+              const stCode = parts[2] || '';
+              // 10分おきの自動足跡ポイント (ST00) は警報音・通知・ポップアップを出さず静かに地図へ点だけ追加する
+              if (stCode === 'ST00') return;
               if (ts && ts > monitorStartTime.current) {
                 const uId = parts[0] || '';
                 const uName = parts[1] || '団員';
-                const stCode = parts[2] || '';
                 const latNum = parseFloat(parts[3]);
                 const lngNum = parseFloat(parts[4]);
                 const message = parts[6] || '';
@@ -225,13 +227,15 @@ export default function AdminView({ onGoBack }) {
 
       parsedLogs.sort((a, b) => a.timestamp - b.timestamp);
 
-      // 2. 各ユーザーの現在セッション開始時刻を算出 (ST05は除外、ST06でリセット、途中の現在地報告ST01では上書きしない)
+      // 2. 各ユーザーの現在セッション開始時刻と72時間保持基準を算出
       const SESSION_GAP_MS = 12 * 60 * 60 * 1000;
+      const MARKER_RETENTION_MS = 72 * 60 * 60 * 1000;
+      const nowMs = Date.now();
       const userSessionStartTimes = {};
       const userLastActivityTime = {};
 
       parsedLogs.forEach(log => {
-        if (log.statusCode === 'ST05') return;
+        if (log.statusCode === 'ST05' || log.statusCode === 'ST00') return;
         const uId = log.userId;
 
         if (log.statusCode === 'ST06') {
@@ -248,27 +252,25 @@ export default function AdminView({ onGoBack }) {
         userLastActivityTime[uId] = log.timestamp;
       });
 
-      // 3. ソート済みログから軌跡と最新ステータスを構築
+      // 3. ソート済みログから足跡ドット(72時間保持)と最新ステータスを構築
       parsedLogs.forEach(log => {
         const { userId, userName, statusCode, lat, lng, timestamp, message } = log;
 
-        // 危険箇所 (ST05) は地図ピン専用の共有マーカーであるため、軌跡線や団員のアクティブ活動ステータス判定からは除外する
-        if (statusCode !== 'ST05') {
-          // 現在セッション開始時刻以降のポイントのみを軌跡に追加 (過去の古い遠隔軌跡線の完全カット)
-          const sessionStart = userSessionStartTimes[userId] ?? 0;
-          if (timestamp >= sessionStart) {
-            if (!tracksMap[userId]) {
-              tracksMap[userId] = {
-                userId,
-                userName,
-                points: []
-              };
-            }
-            tracksMap[userId].userName = userName; // 最新の所属名称で上書き
-            tracksMap[userId].points.push({ lat, lng, timestamp });
+        // 10分おき足跡(ST00)と捜索開始/現在地報告(ST01)の座標を72時間分の点として蓄積
+        if ((statusCode === 'ST00' || statusCode === 'ST01') && (nowMs - timestamp) <= MARKER_RETENTION_MS) {
+          if (!tracksMap[userId]) {
+            tracksMap[userId] = {
+              userId,
+              userName,
+              points: []
+            };
           }
+          if (userName) tracksMap[userId].userName = userName;
+          tracksMap[userId].points.push({ lat, lng, timestamp });
+        }
 
-          // 最新のステータスと位置情報を上書き保持
+        // 危険箇所 (ST05) は地図ピン専用のため団員ステータスから除外
+        if (statusCode !== 'ST05' && statusCode !== 'ST00') {
           latestMembers[userId] = {
             userId,
             userName,
@@ -278,36 +280,54 @@ export default function AdminView({ onGoBack }) {
             lastSync: timestamp,
             message
           };
+        } else if (statusCode === 'ST00') {
+          // 活動中の班であれば10分おき自動点の最新位置・時刻のみ反映 (ステータスは上書きしない)
+          if (latestMembers[userId] && latestMembers[userId].statusCode !== 'ST06') {
+            latestMembers[userId].lat = lat;
+            latestMembers[userId].lng = lng;
+            latestMembers[userId].lastSync = timestamp;
+            if (userName) latestMembers[userId].userName = userName;
+          }
         }
       });
 
-      setLogs([...parsedLogs].reverse()); // 画面表示用は最新が上 (元配列は破壊しない)
-      
-      // 軌跡および名前ラベルも、現在アクティブな団員（下山開始「ST06」や12時間以上通信途絶していない人）のみに絞り込む
-      const activeTracks = Object.values(tracksMap).filter(track => {
-        const info = latestMembers[track.userId];
-        if (!info) return false;
-        if (info.statusCode === 'ST06') return false;
-        const isTimeout = (Date.now() - info.lastSync) > 12 * 60 * 60 * 1000;
-        if (isTimeout) return false;
-        return true;
-      });
+      // 受信履歴欄には手動報告のみ表示し、10分おきの足跡ポイント(ST00)で履歴が埋まらないようにする
+      setLogs([...parsedLogs].filter(l => l.statusCode !== 'ST00').reverse());
 
-      // マーカー (要救助者発見、危険箇所など) も、現在アクティブ（捜責終了 ST06 しておらず、かつ12時間以内に通信同期がある）団員の報告のみに絞り込む
+      // 現在アクティブな団員（捜索終了 ST06 しておらず、かつ12時間以内に通信同期がある）を判定
       const activeUserIds = new Set(
         Object.values(latestMembers)
           .filter(m => {
             if (m.statusCode === 'ST06') return false;
-            const isTimeout = (Date.now() - m.lastSync) > 12 * 60 * 60 * 1000;
+            const isTimeout = (nowMs - m.lastSync) > SESSION_GAP_MS;
             if (isTimeout) return false;
             return true;
           })
           .map(m => m.userId)
       );
 
-      // 報告ピンは ST05(危険箇所) を無期限表示、ST02/ST03/ST04/ST06(活動終了) は捜索終了後も72時間(3日間)保持する
-      const MARKER_RETENTION_MS = 72 * 60 * 60 * 1000;
-      const nowMs = Date.now();
+      // 72時間以内の足跡ドットとアクティブ団員の現在地ラベル情報を統合
+      const allTrackUserIds = new Set([...Object.keys(tracksMap), ...activeUserIds]);
+      const activeTracks = [];
+      allTrackUserIds.forEach(uId => {
+        const isActive = activeUserIds.has(uId);
+        const info = latestMembers[uId];
+        const points = tracksMap[uId]?.points || [];
+        const userName = info?.userName || tracksMap[uId]?.userName || '団員';
+        const latestPoint = (info && !isNaN(info.lat) && !isNaN(info.lng))
+          ? { lat: info.lat, lng: info.lng }
+          : (points.length > 0 ? points[points.length - 1] : null);
+
+        if (points.length > 0 || (isActive && latestPoint)) {
+          activeTracks.push({
+            userId: uId,
+            userName,
+            isActive,
+            latestPoint,
+            points
+          });
+        }
+      });
 
       const activeMarkers = parsedLogs.filter(log => {
         const isReportStatus = ['ST02', 'ST03', 'ST04', 'ST05', 'ST06'].includes(log.statusCode);

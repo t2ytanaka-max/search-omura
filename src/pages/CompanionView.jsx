@@ -115,8 +115,9 @@ export default function CompanionView({ onGoBack }) {
     return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
   }, []);
 
-  // 同行者自身の現在地を端末内のみでGPS取得（地図上の青い丸表示用・本部への送信は一切行わない）
+  // 同行者自身の現在地を端末内のみでGPS取得（省電力化のため地図タブ表示中のみ起動・本部送信はなし）
   useEffect(() => {
+    if (activeTab !== 'map') return;
     if (typeof navigator === 'undefined' || !('geolocation' in navigator)) return;
     const watchId = navigator.geolocation.watchPosition(
       (pos) => {
@@ -129,7 +130,7 @@ export default function CompanionView({ onGoBack }) {
       { enableHighAccuracy: true, timeout: 10000, maximumAge: 5000 }
     );
     return () => navigator.geolocation.clearWatch(watchId);
-  }, []);
+  }, [activeTab]);
 
   // 1. 全班の活動報告（search_logs）をリアルタイム監視・集計（通知音＋ポップアップ付き）
   useEffect(() => {
@@ -146,11 +147,13 @@ export default function CompanionView({ onGoBack }) {
             const parts = data.payload.split(',');
             if (parts.length >= 6) {
               const ts = parseInt(parts[5]);
+              const stCode = parts[2] || '';
+              // 10分おきの自動足跡ポイント (ST00) は警報音・通知・ポップアップを出さず静かに地図へ点だけ追加する
+              if (stCode === 'ST00') return;
               if (ts && ts > monitorStartTime.current) {
                 notifiedLogIdsRef.current.add(docId);
                 const uId = parts[0] || '';
                 const uName = parts[1] || '団員';
-                const stCode = parts[2] || '';
                 const latNum = parseFloat(parts[3]);
                 const lngNum = parseFloat(parts[4]);
                 const message = parts[6] || '';
@@ -214,13 +217,15 @@ export default function CompanionView({ onGoBack }) {
 
       parsedLogs.sort((a, b) => a.timestamp - b.timestamp);
 
-      // 各ユーザーの現在セッション開始時刻を算出 (ST05除外・ST06でリセット・途中ST01では上書きしない)
+      // 各ユーザーの現在セッション開始時刻と72時間保持基準を算出
       const SESSION_GAP_MS = 12 * 60 * 60 * 1000;
+      const MARKER_RETENTION_MS = 72 * 60 * 60 * 1000;
+      const nowMs = Date.now();
       const userSessionStartTimes = {};
       const userLastActivityTime = {};
 
       parsedLogs.forEach((log) => {
-        if (log.statusCode === 'ST05') return;
+        if (log.statusCode === 'ST05' || log.statusCode === 'ST00') return;
         const uId = log.userId;
 
         if (log.statusCode === 'ST06') {
@@ -241,20 +246,20 @@ export default function CompanionView({ onGoBack }) {
       const latestMembers = {};
 
       parsedLogs.forEach((log) => {
-        if (log.statusCode !== 'ST05') {
-          const sessionStart = userSessionStartTimes[log.userId] ?? 0;
-          if (log.timestamp >= sessionStart) {
-            if (!tracksMap[log.userId]) {
-              tracksMap[log.userId] = {
-                userId: log.userId,
-                userName: log.userName,
-                points: []
-              };
-            }
-            tracksMap[log.userId].userName = log.userName;
-            tracksMap[log.userId].points.push({ lat: log.lat, lng: log.lng, timestamp: log.timestamp });
+        // 10分おき足跡(ST00)と捜索開始/現在地報告(ST01)の座標を72時間分の点として蓄積
+        if ((log.statusCode === 'ST00' || log.statusCode === 'ST01') && (nowMs - log.timestamp) <= MARKER_RETENTION_MS) {
+          if (!tracksMap[log.userId]) {
+            tracksMap[log.userId] = {
+              userId: log.userId,
+              userName: log.userName,
+              points: []
+            };
           }
+          if (log.userName) tracksMap[log.userId].userName = log.userName;
+          tracksMap[log.userId].points.push({ lat: log.lat, lng: log.lng, timestamp: log.timestamp });
+        }
 
+        if (log.statusCode !== 'ST05' && log.statusCode !== 'ST00') {
           latestMembers[log.userId] = {
             userId: log.userId,
             userName: log.userName,
@@ -264,6 +269,13 @@ export default function CompanionView({ onGoBack }) {
             lastSync: log.timestamp,
             message: log.message
           };
+        } else if (log.statusCode === 'ST00') {
+          if (latestMembers[log.userId] && latestMembers[log.userId].statusCode !== 'ST06') {
+            latestMembers[log.userId].lat = log.lat;
+            latestMembers[log.userId].lng = log.lng;
+            latestMembers[log.userId].lastSync = log.timestamp;
+            if (log.userName) latestMembers[log.userId].userName = log.userName;
+          }
         }
       });
 
@@ -271,16 +283,33 @@ export default function CompanionView({ onGoBack }) {
         Object.values(latestMembers)
           .filter((m) => {
             if (m.statusCode === 'ST06') return false;
-            return (Date.now() - m.lastSync) <= SESSION_GAP_MS;
+            return (nowMs - m.lastSync) <= SESSION_GAP_MS;
           })
           .map((m) => m.userId)
       );
 
-      const activeTracks = Object.values(tracksMap).filter((track) => activeUserIds.has(track.userId));
+      // 72時間以内の足跡ドットとアクティブ団員の現在地ラベル情報を統合
+      const allTrackUserIds = new Set([...Object.keys(tracksMap), ...activeUserIds]);
+      const activeTracks = [];
+      allTrackUserIds.forEach((uId) => {
+        const isActive = activeUserIds.has(uId);
+        const info = latestMembers[uId];
+        const points = tracksMap[uId]?.points || [];
+        const userName = info?.userName || tracksMap[uId]?.userName || '団員';
+        const latestPoint = (info && !isNaN(info.lat) && !isNaN(info.lng))
+          ? { lat: info.lat, lng: info.lng }
+          : (points.length > 0 ? points[points.length - 1] : null);
 
-      // 報告ピンは ST05(危険箇所) を無期限表示、ST02/ST03/ST04/ST06(活動終了) は捜索終了後も72時間(3日間)保持する
-      const MARKER_RETENTION_MS = 72 * 60 * 60 * 1000;
-      const nowMs = Date.now();
+        if (points.length > 0 || (isActive && latestPoint)) {
+          activeTracks.push({
+            userId: uId,
+            userName,
+            isActive,
+            latestPoint,
+            points
+          });
+        }
+      });
 
       const activeMarkers = parsedLogs.filter((log) => {
         if (!['ST02', 'ST03', 'ST04', 'ST05', 'ST06'].includes(log.statusCode)) return false;
@@ -298,7 +327,7 @@ export default function CompanionView({ onGoBack }) {
         }
       });
 
-      setRecentLogs([...parsedLogs].reverse().slice(0, 30));
+      setRecentLogs([...parsedLogs].filter((l) => l.statusCode !== 'ST00').reverse().slice(0, 30));
       setReportMarkers(uniqueMarkers);
       setMemberTracks(activeTracks);
       setMembersInfo(latestMembers);

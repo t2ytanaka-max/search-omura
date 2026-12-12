@@ -271,43 +271,53 @@ export default function OfflineMap({ currentPosition, memberTracks = [], reportM
       if (markerElement) markerElement.remove();
     });
 
-    // 新規描画
+    // 新規描画 (直線ラインを廃止し、班ごとの色の小さな丸点・白枠付きで描画)
     memberTracks.forEach(track => {
-      if (!track.points || track.points.length === 0) return;
+      const validPoints = (track.points || []).filter(
+        p => typeof p.lat === 'number' && typeof p.lng === 'number' && !isNaN(p.lat) && !isNaN(p.lng)
+      );
+      const hasLatest = track.latestPoint && typeof track.latestPoint.lat === 'number' && typeof track.latestPoint.lng === 'number' && !isNaN(track.latestPoint.lat) && !isNaN(track.latestPoint.lng);
+      if (validPoints.length === 0 && (!hasLatest || track.isActive === false)) return;
+
       const sourceId = `track-${track.userId}`;
       const layerId = `layer-${track.userId}`;
       const markerId = `marker-${track.userId}`;
+      const memberColor = getMemberColor(track.userId);
 
       try {
-        map.current.addSource(sourceId, {
-          type: 'geojson',
-          data: {
-            type: 'Feature',
-            geometry: {
-              type: 'LineString',
-              coordinates: track.points.map(p => [p.lng, p.lat])
+        if (validPoints.length > 0) {
+          map.current.addSource(sourceId, {
+            type: 'geojson',
+            data: {
+              type: 'FeatureCollection',
+              features: validPoints.map(p => ({
+                type: 'Feature',
+                geometry: {
+                  type: 'Point',
+                  coordinates: [p.lng, p.lat]
+                }
+              }))
             }
-          }
-        });
+          });
 
-        const memberColor = getMemberColor(track.userId);
+          map.current.addLayer({
+            id: layerId,
+            type: 'circle',
+            source: sourceId,
+            paint: {
+              'circle-radius': 5.5,
+              'circle-color': memberColor,
+              'circle-stroke-width': 2,
+              'circle-stroke-color': '#FFFFFF',
+              'circle-opacity': 0.95
+            }
+          });
+        }
 
-        map.current.addLayer({
-          id: layerId,
-          type: 'line',
-          source: sourceId,
-          layout: {
-            'line-join': 'round',
-            'line-cap': 'round'
-          },
-          paint: {
-            'line-color': memberColor,
-            'line-width': 6,
-            'line-opacity': 0.8
-          }
-        });
+        // 捜索終了済みの班は丸点のみ72時間残し、現在地ラベルは捜索中の班のみ表示する
+        if (track.isActive === false) return;
 
-        const lastPoint = track.points[track.points.length - 1];
+        const lastPoint = hasLatest ? track.latestPoint : validPoints[validPoints.length - 1];
         if (!lastPoint || typeof lastPoint.lat !== 'number' || typeof lastPoint.lng !== 'number' || isNaN(lastPoint.lat) || isNaN(lastPoint.lng)) {
           return; // 位置情報が不正な場合はクラッシュ防止のためピン描画をスキップ
         }

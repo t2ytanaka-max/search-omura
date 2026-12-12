@@ -70,6 +70,40 @@ export default function MemberView({ onGoBack }) {
   const notifiedLogIdsRef = useRef(new Set());
   const pendingReportAlertRef = useRef(null);
 
+  const AUTO_POINT_INTERVAL_MS = 10 * 60 * 1000; // 10分に1回の自動足跡記録間隔
+  const TRACK_RETENTION_MS = 72 * 60 * 60 * 1000; // 足跡ポイントの72時間保持
+  const lastAutoPointTimeRef = useRef(
+    parseInt(localStorage.getItem('search_last_auto_point_time') || '0', 10) || 0
+  );
+  const userNameRef = useRef(userName);
+  const isSearchingRef = useRef(isSearching);
+  const myPathRef = useRef(myPath);
+
+  useEffect(() => {
+    userNameRef.current = userName;
+  }, [userName]);
+
+  useEffect(() => {
+    isSearchingRef.current = isSearching;
+  }, [isSearching]);
+
+  useEffect(() => {
+    myPathRef.current = myPath;
+  }, [myPath]);
+
+  // 72時間を超えた古いローカル足跡ポイントを自動整理
+  useEffect(() => {
+    const now = Date.now();
+    setMyPath(prev => {
+      const filtered = prev.filter(p => p.timestamp && (now - p.timestamp) <= TRACK_RETENTION_MS);
+      if (filtered.length !== prev.length) {
+        localStorage.setItem('search_my_path', JSON.stringify(filtered));
+        return filtered;
+      }
+      return prev;
+    });
+  }, []);
+
   // 他の班の現在位置・軌跡および危険箇所ピンをFirestoreからリアルタイム同期
   useEffect(() => {
     const q = query(collection(db, 'search_logs'));
@@ -86,10 +120,12 @@ export default function MemberView({ onGoBack }) {
             if (parts.length >= 6) {
               const ts = parseInt(parts[5]);
               const uId = parts[0] || '';
+              const stCode = parts[2] || '';
+              // 10分おきの自動足跡ポイント (ST00) は警報音・通知・ポップアップを出さず静かに地図へ点だけ追加する
+              if (stCode === 'ST00') return;
               if (ts && ts > monitorStartTimeRef.current && uId !== userId) {
                 notifiedLogIdsRef.current.add(docId);
                 const uName = parts[1] || '団員';
-                const stCode = parts[2] || '';
                 const latNum = parseFloat(parts[3]);
                 const lngNum = parseFloat(parts[4]);
                 const message = parts[6] || '';
@@ -160,11 +196,13 @@ export default function MemberView({ onGoBack }) {
 
       // 各ユーザーの現在セッション開始時刻を算出 (ST05は除外、ST06でリセット、途中の現在地報告ST01では上書きしない)
       const SESSION_GAP_MS = 12 * 60 * 60 * 1000;
+      const MARKER_RETENTION_MS = 72 * 60 * 60 * 1000;
+      const nowMs = Date.now();
       const userSessionStartTimes = {};
       const userLastActivityTime = {};
 
       parsedLogs.forEach(log => {
-        if (log.statusCode === 'ST05') return;
+        if (log.statusCode === 'ST05' || log.statusCode === 'ST00') return;
         const uId = log.userId;
 
         if (log.statusCode === 'ST06') {
@@ -183,28 +221,36 @@ export default function MemberView({ onGoBack }) {
 
       // 各ログのパース処理
       parsedLogs.forEach(log => {
-        // 危険箇所 (ST05) は地図ピン専用の共有マーカーであるため、軌跡線や団員のアクティブ活動ステータス判定からは除外する
-        if (log.statusCode !== 'ST05') {
-          const sessionStart = userSessionStartTimes[log.userId] ?? 0;
-          if (log.timestamp >= sessionStart) {
-            if (!tracksMap[log.userId]) {
-              tracksMap[log.userId] = {
-                userId: log.userId,
-                userName: log.userName,
-                points: []
-              };
-            }
-            tracksMap[log.userId].userName = log.userName;
-            tracksMap[log.userId].points.push({ lat: log.lat, lng: log.lng, timestamp: log.timestamp });
+        // 10分おき足跡(ST00)と捜索開始/現在地報告(ST01)の座標を72時間分の点として蓄積
+        if ((log.statusCode === 'ST00' || log.statusCode === 'ST01') && (nowMs - log.timestamp) <= MARKER_RETENTION_MS) {
+          if (!tracksMap[log.userId]) {
+            tracksMap[log.userId] = {
+              userId: log.userId,
+              userName: log.userName,
+              points: []
+            };
           }
+          if (log.userName) tracksMap[log.userId].userName = log.userName;
+          tracksMap[log.userId].points.push({ lat: log.lat, lng: log.lng, timestamp: log.timestamp });
+        }
 
-          // 最新ステータスの追従
+        // 危険箇所 (ST05) は地図ピン専用のため団員ステータス判定から除外
+        if (log.statusCode !== 'ST05' && log.statusCode !== 'ST00') {
           latestMembers[log.userId] = {
             userId: log.userId,
             userName: log.userName,
             statusCode: log.statusCode,
+            lat: log.lat,
+            lng: log.lng,
             lastSync: log.timestamp
           };
+        } else if (log.statusCode === 'ST00') {
+          if (latestMembers[log.userId] && latestMembers[log.userId].statusCode !== 'ST06') {
+            latestMembers[log.userId].lat = log.lat;
+            latestMembers[log.userId].lng = log.lng;
+            latestMembers[log.userId].lastSync = log.timestamp;
+            if (log.userName) latestMembers[log.userId].userName = log.userName;
+          }
         }
       });
 
@@ -213,18 +259,37 @@ export default function MemberView({ onGoBack }) {
         Object.values(latestMembers)
           .filter(m => {
             if (m.statusCode === 'ST06') return false;
-            const isTimeout = (Date.now() - m.lastSync) > 12 * 60 * 60 * 1000;
+            const isTimeout = (nowMs - m.lastSync) > SESSION_GAP_MS;
             if (isTimeout) return false;
             return true;
           })
           .map(m => m.userId)
       );
 
-      const activeTracks = Object.values(tracksMap).filter(track => activeUserIds.has(track.userId));
+      // 72時間以内の足跡ドットとアクティブ団員の現在地ラベル情報を統合
+      const allTrackUserIds = new Set([...Object.keys(tracksMap), ...activeUserIds]);
+      const activeTracks = [];
+      allTrackUserIds.forEach(uId => {
+        const isActive = activeUserIds.has(uId);
+        const info = latestMembers[uId];
+        const points = tracksMap[uId]?.points || [];
+        const userName = info?.userName || tracksMap[uId]?.userName || '団員';
+        const latestPoint = (info && !isNaN(info.lat) && !isNaN(info.lng))
+          ? { lat: info.lat, lng: info.lng }
+          : (points.length > 0 ? points[points.length - 1] : null);
+
+        if (points.length > 0 || (isActive && latestPoint)) {
+          activeTracks.push({
+            userId: uId,
+            userName,
+            isActive,
+            latestPoint,
+            points
+          });
+        }
+      });
 
       // 報告ピンは ST05(危険箇所) を無期限表示、ST02/ST03/ST04/ST06(活動終了) は捜索終了後も72時間(3日間)保持する
-      const MARKER_RETENTION_MS = 72 * 60 * 60 * 1000;
-      const nowMs = Date.now();
       parsedLogs.forEach(log => {
         if (!['ST02', 'ST03', 'ST04', 'ST05', 'ST06'].includes(log.statusCode)) return;
         if (log.statusCode !== 'ST05' && (nowMs - log.timestamp) > MARKER_RETENTION_MS) {
@@ -256,7 +321,86 @@ export default function MemberView({ onGoBack }) {
 
   const pendingInstructionRef = useRef(null);
 
-  // 画面スリープ復帰時（ユーザーが画面を点灯させた瞬間）に、スリープ中に届いていた未確認指示・報告を再生表示！
+  // 10分おきの単発GPS取得＆サイレント足跡ポイント送信 (ST00)
+  const recordAutoTrackPoint = () => {
+    if (!isSearchingRef.current || !userNameRef.current) return;
+    if (typeof navigator === 'undefined' || !('geolocation' in navigator)) return;
+
+    navigator.geolocation.getCurrentPosition(
+      async (pos) => {
+        if (!isSearchingRef.current) return;
+        const newLat = pos.coords.latitude;
+        const newLng = pos.coords.longitude;
+        const now = Date.now();
+
+        // 1. デバイスのGPS速度センサーによるフィルタリング (時速15km超 = 4.17 m/s超は車両移動中としてスキップ)
+        const gpsSpeed = pos.coords.speed;
+        if (typeof gpsSpeed === 'number' && gpsSpeed > 4.17) {
+          lastAutoPointTimeRef.current = now;
+          localStorage.setItem('search_last_auto_point_time', String(now));
+          return;
+        }
+
+        // 2. 直近足跡との距離・経過時間から簡易速度を算出して車両移動を除外
+        const currentPath = myPathRef.current;
+        if (currentPath.length > 0) {
+          const last = currentPath[currentPath.length - 1];
+          const timeSec = (now - last.timestamp) / 1000;
+          if (timeSec > 0) {
+            const R = 6371000;
+            const dLat = (newLat - last.lat) * Math.PI / 180;
+            const dLon = (newLng - last.lng) * Math.PI / 180;
+            const a = Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+                      Math.cos(last.lat * Math.PI / 180) * Math.cos(newLat * Math.PI / 180) *
+                      Math.sin(dLon / 2) * Math.sin(dLon / 2);
+            const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+            const distanceMeters = R * c;
+            if ((distanceMeters / timeSec) > 4.17) {
+              lastAutoPointTimeRef.current = now;
+              localStorage.setItem('search_last_auto_point_time', String(now));
+              return;
+            }
+          }
+        }
+
+        const latStr = newLat.toFixed(5);
+        const lngStr = newLng.toFixed(5);
+        const payload = `${userId},${userNameRef.current},ST00,${latStr},${lngStr},${now},`;
+
+        lastAutoPointTimeRef.current = now;
+        localStorage.setItem('search_last_auto_point_time', String(now));
+
+        // 72時間以内のローカル足跡リストにも追加 (オフライン時の自画面表示用)
+        setMyPath(prev => {
+          const filtered = prev.filter(p => p.timestamp && (now - p.timestamp) <= TRACK_RETENTION_MS);
+          const updated = [...filtered, { id: `doc-${userId}-${now}`, lat: parseFloat(latStr), lng: parseFloat(lngStr), timestamp: now }];
+          localStorage.setItem('search_my_path', JSON.stringify(updated));
+          return updated;
+        });
+
+        await addToQueue(payload);
+        await updateQueueCount();
+        triggerSync(true);
+      },
+      (err) => {
+        console.warn("Auto 10-min GPS single fetch failed:", err);
+      },
+      { enableHighAccuracy: true, timeout: 10000, maximumAge: 5000 }
+    );
+  };
+
+  // 捜索中の10分おき定期足跡ポイントタイマー (1分間隔で経過判定しスリープズレにも対応)
+  useEffect(() => {
+    if (!isSearching) return;
+    const intervalId = setInterval(() => {
+      if (Date.now() - lastAutoPointTimeRef.current >= AUTO_POINT_INTERVAL_MS) {
+        recordAutoTrackPoint();
+      }
+    }, 60 * 1000);
+    return () => clearInterval(intervalId);
+  }, [isSearching]);
+
+  // 画面スリープ復帰時（ユーザーが画面を点灯させた瞬間）に未確認指示・報告再生＆10分経過足跡の自動補填
   useEffect(() => {
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'visible') {
@@ -269,6 +413,10 @@ export default function MemberView({ onGoBack }) {
           playReportAlertSound(pendingReport.statusCode);
           setActiveReportAlert(pendingReport);
           pendingReportAlertRef.current = null;
+        }
+        // スリープ中に10分以上経過していれば、画面点灯時に1点を自動記録して足跡を補填
+        if (isSearchingRef.current && (Date.now() - lastAutoPointTimeRef.current) >= AUTO_POINT_INTERVAL_MS) {
+          recordAutoTrackPoint();
         }
       }
     };
@@ -300,65 +448,24 @@ export default function MemberView({ onGoBack }) {
     }
   });
 
-  // GPSの常時監視（地図用＆ローカル軌跡の記録）
+  // 自分の現在地確認用GPS（省電力化のため地図タブ表示中のみ起動し、青い丸表示のみに使用）
   useEffect(() => {
+    if (activeTab !== 'map') return;
     if (!('geolocation' in navigator)) return;
 
     const watchId = navigator.geolocation.watchPosition(
       (pos) => {
-        const newLat = pos.coords.latitude;
-        const newLng = pos.coords.longitude;
-        setCurrentPosition({ lat: newLat, lng: newLng });
-
-        // 捜索中の場合のみ、自分自身の歩行軌跡 (myPath) に座標を蓄積
-        if (isSearching) {
-          // 1. デバイスのGPS速度センサーによるフィルタリング (時速15km以上 = 4.17 m/s以上)
-          const gpsSpeed = pos.coords.speed;
-          if (typeof gpsSpeed === 'number' && gpsSpeed > 4.17) {
-            return; // 車両移動中として軌跡追加をスキップ
-          }
-
-          setMyPath(prev => {
-            const newPt = { lat: newLat, lng: newLng, timestamp: Date.now() };
-            
-            if (prev.length > 0) {
-              const last = prev[prev.length - 1];
-              
-              // 2. 座標間距離と時間差から簡易速度を算出してフィルタリング (GPS速度が取得できないデバイス対策)
-              const R = 6371000; // 地球の半径 (m)
-              const dLat = (newLat - last.lat) * Math.PI / 180;
-              const dLon = (newLng - last.lng) * Math.PI / 180;
-              const a = Math.sin(dLat/2) * Math.sin(dLat/2) +
-                        Math.cos(last.lat * Math.PI / 180) * Math.cos(newLat * Math.PI / 180) *
-                        Math.sin(dLon/2) * Math.sin(dLon/2);
-              const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
-              const distanceMeters = R * c;
-              
-              const timeSec = (newPt.timestamp - last.timestamp) / 1000;
-              
-              if (timeSec > 0) {
-                const calculatedSpeed = distanceMeters / timeSec; // m/s
-                if (calculatedSpeed > 4.17) {
-                  return prev; // 時速15km以上は車両移動中とみなして軌跡に追加しない
-                }
-              }
-
-              // 3. バッテリー最適化: 移動距離10m未満、または経過時間10秒未満の場合は無駄な記録をスキップして省電力化
-              if (distanceMeters < 10 || timeSec < 10) return prev;
-            }
-            
-            const updated = [...prev, newPt];
-            localStorage.setItem('search_my_path', JSON.stringify(updated));
-            return updated;
-          });
-        }
+        setCurrentPosition({
+          lat: pos.coords.latitude,
+          lng: pos.coords.longitude
+        });
       },
       (err) => console.warn("GPS watch error:", err),
       { enableHighAccuracy: true, timeout: 10000, maximumAge: 5000 }
     );
 
     return () => navigator.geolocation.clearWatch(watchId);
-  }, [isSearching]);
+  }, [activeTab]);
 
   useEffect(() => {
     localStorage.setItem('search_member_name', userName);
@@ -478,24 +585,19 @@ export default function MemberView({ onGoBack }) {
       return;
     }
 
-    // 捜索状態の制御 (報告ピンは終了後も72時間保持するため、軌跡のみリセットする)
+    // 捜索状態の制御 (報告ピン・足跡ドットは終了後も72時間保持する)
     if (template.code === 'ST01') {
       if (!isSearching) {
+        const now = Date.now();
         setIsSearching(true);
-        // 最新のセッション開始時刻を保存
-        localStorage.setItem('search_session_start_time', Date.now().toString());
-        
-        // ローカル軌跡履歴をリセットして再スタート
-        setMyPath([]);
-        localStorage.removeItem('search_my_path');
+        // 最新のセッション開始時刻と足跡基準時刻を保存 (10分後に最初の自動足跡を記録)
+        localStorage.setItem('search_session_start_time', now.toString());
+        lastAutoPointTimeRef.current = now;
+        localStorage.setItem('search_last_auto_point_time', String(now));
       }
     } else if (template.code === 'ST06') {
       setIsSearching(false);
       setActiveAlert(null); // 指示アラート表示を即座に完全解除
-      
-      // 自分のローカル軌跡をリセット (ピンは72時間地図上に残す)
-      setMyPath([]);
-      localStorage.removeItem('search_my_path');
     }
 
     // 初回・または通常の個別ステータス送信 (手動タップのため includeMessage=true)
@@ -706,19 +808,32 @@ export default function MemberView({ onGoBack }) {
 
         {/* タブ2: オフライン地図 */}
         {activeTab === 'map' && (() => {
-          // 他班の軌跡(memberTracks)に、自分自身のローカル歩行軌跡(myPath)を合成
-          const mergedMemberTracks = [...memberTracks];
-          if (isSearching && myPath.length > 0) {
-            const myTrackIndex = mergedMemberTracks.findIndex(t => t.userId === userId);
-            const myTrackData = {
-              userId,
-              userName: userName || '自分',
-              points: myPath
-            };
-            if (myTrackIndex > -1) {
-              mergedMemberTracks[myTrackIndex] = myTrackData;
-            } else {
-              mergedMemberTracks.push(myTrackData);
+          // 同期済み72時間足跡ドットに、オフライン未送信分の自分のローカル足跡点があれば追加合成
+          const nowMs = Date.now();
+          const mergedMemberTracks = memberTracks.map(t => ({
+            ...t,
+            points: [...(t.points || [])]
+          }));
+          if (queueCount > 0 && myPath.length > 0) {
+            const validLocalPath = myPath.filter(p => p.timestamp && (nowMs - p.timestamp) <= TRACK_RETENTION_MS);
+            if (validLocalPath.length > 0) {
+              const myTrackIndex = mergedMemberTracks.findIndex(t => t.userId === userId);
+              if (myTrackIndex > -1) {
+                const existingTs = new Set(mergedMemberTracks[myTrackIndex].points.map(p => p.timestamp));
+                validLocalPath.forEach(p => {
+                  if (!existingTs.has(p.timestamp)) {
+                    mergedMemberTracks[myTrackIndex].points.push(p);
+                  }
+                });
+              } else {
+                mergedMemberTracks.push({
+                  userId,
+                  userName: userName || '自分',
+                  isActive: isSearching,
+                  latestPoint: validLocalPath[validLocalPath.length - 1],
+                  points: validLocalPath
+                });
+              }
             }
           }
 
@@ -726,7 +841,6 @@ export default function MemberView({ onGoBack }) {
           const firestoreIds = new Set(sharedDangerMarkers.map(s => s.id));
 
           // 自分が送信したローカルピンのうち、72時間経過または本部で削除されたドキュメントは自動除外
-          const nowMs = Date.now();
           const validMyReports = myReports.filter(r => {
             if (r.statusCode !== 'ST05' && r.timestamp && (nowMs - r.timestamp) > 72 * 60 * 60 * 1000) {
               return false;
