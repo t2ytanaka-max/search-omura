@@ -1,32 +1,29 @@
 import React, { useState, useEffect } from 'react';
 import MemberView from './pages/MemberView';
+import CompanionView from './pages/CompanionView';
 import AdminView from './pages/AdminView';
 import GuideView from './pages/GuideView';
-import { Shield, Users, Compass, BookOpen } from 'lucide-react';
+import { Shield, Users, BookOpen, UserCheck, Eye, ArrowLeft } from 'lucide-react';
+import { playButtonSound } from './lib/audio';
 
 import { APP_VERSION } from './config/version';
 
+const getViewModeFromPath = (pathname) => {
+  if (pathname === '/admin') return 'admin';
+  if (pathname === '/member/leader') return 'member_leader';
+  if (pathname === '/member/companion') return 'member_companion';
+  if (pathname === '/member') return 'member_select';
+  if (pathname === '/guide') return 'guide';
+  return 'portal';
+};
+
 export default function App() {
-  const [viewMode, setViewMode] = useState(() => {
-    // 起動時の初期モード判定 (直接URLから入った場合はポータルをスキップ)
-    if (window.location.pathname === '/admin') return 'admin';
-    if (window.location.pathname === '/member') return 'member';
-    if (window.location.pathname === '/guide') return 'guide';
-    return 'portal';
-  });
+  const [viewMode, setViewMode] = useState(() => getViewModeFromPath(window.location.pathname));
 
   // URL遷移を監視 (ブラウザの「戻る」などに対応)
   useEffect(() => {
     const handleLocationChange = () => {
-      if (window.location.pathname === '/admin') {
-        setViewMode('admin');
-      } else if (window.location.pathname === '/member') {
-        setViewMode('member');
-      } else if (window.location.pathname === '/guide') {
-        setViewMode('guide');
-      } else if (window.location.pathname === '/') {
-        setViewMode('portal');
-      }
+      setViewMode(getViewModeFromPath(window.location.pathname));
     };
     window.addEventListener('popstate', handleLocationChange);
     return () => window.removeEventListener('popstate', handleLocationChange);
@@ -36,7 +33,9 @@ export default function App() {
     setViewMode(mode);
     let newPath = '/';
     if (mode === 'admin') newPath = '/admin';
-    if (mode === 'member') newPath = '/member';
+    if (mode === 'member_select') newPath = '/member';
+    if (mode === 'member_leader') newPath = '/member/leader';
+    if (mode === 'member_companion') newPath = '/member/companion';
     if (mode === 'guide') newPath = '/guide';
     window.history.pushState({}, '', newPath);
   };
@@ -64,7 +63,10 @@ export default function App() {
         {/* 選択ボタンパネル (高さをスリム化して縦幅を節約) */}
         <div className="w-full max-w-md space-y-3">
           <button
-            onClick={() => selectMode('member')}
+            onClick={() => {
+              playButtonSound('ui');
+              selectMode('member_select');
+            }}
             className="w-full py-5 bg-blue-600 hover:bg-blue-700 active:scale-95 transition-all rounded-2xl flex flex-col items-center justify-center gap-2 shadow-lg border-2 border-blue-400"
           >
             <Users size={32} className="text-white" />
@@ -111,9 +113,100 @@ export default function App() {
     );
   }
 
-  // 2. 団員画面 (ポータルに戻るための setViewMode を渡す)
-  if (viewMode === 'member') {
-    return <MemberView onGoBack={() => selectMode('portal')} />;
+  // 2. 活動団員 役割選択画面 (リーダー用 / 同行者閲覧専用)
+  if (viewMode === 'member_select') {
+    return (
+      <div className="flex flex-col items-center justify-between h-[100dvh] w-full bg-gray-950 text-white p-6 overflow-hidden select-none py-8">
+        {/* ヘッダー */}
+        <div className="w-full max-w-md flex items-center gap-3 px-1">
+          <button
+            type="button"
+            onClick={() => {
+              playButtonSound('ui');
+              selectMode('portal');
+            }}
+            className="p-2.5 bg-gray-900 hover:bg-gray-800 active:scale-95 rounded-xl border border-gray-800 text-gray-300 hover:text-white transition-all shrink-0"
+            title="起動画面へ戻る"
+          >
+            <ArrowLeft size={18} className="text-rescue-500" />
+          </button>
+          <div>
+            <p className="text-[11px] font-black text-rescue-500 tracking-wider">
+              活動団員モード選択
+            </p>
+            <h1 className="text-lg sm:text-xl font-black tracking-tight text-white">
+              担当役割を選択してください
+            </h1>
+          </div>
+        </div>
+
+        {/* 役割2択パネル */}
+        <div className="w-full max-w-md space-y-4">
+          <button
+            type="button"
+            onClick={() => {
+              playButtonSound('ui');
+              selectMode('member_leader');
+            }}
+            className="w-full py-5 px-4 bg-blue-600 hover:bg-blue-700 active:scale-95 transition-all rounded-2xl flex flex-col items-center justify-center gap-2 shadow-lg border-2 border-blue-400 text-center"
+          >
+            <UserCheck size={34} className="text-white" />
+            <div>
+              <span className="text-lg font-black block">捜索班リーダー 画面</span>
+              <span className="text-xs font-bold text-blue-100 block mt-0.5">
+                本部への報告・位置送信・伝達操作用
+              </span>
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              playButtonSound('ui');
+              selectMode('member_companion');
+            }}
+            className="w-full py-5 px-4 bg-emerald-700 hover:bg-emerald-800 active:scale-95 transition-all rounded-2xl flex flex-col items-center justify-center gap-2 shadow-lg border-2 border-emerald-400 text-center"
+          >
+            <Eye size={34} className="text-white" />
+            <div>
+              <span className="text-lg font-black block">捜索班同行者 画面</span>
+              <span className="text-xs font-bold text-emerald-100 block mt-0.5">
+                地図・各班状況・本部指示の確認（閲覧専用）
+              </span>
+            </div>
+          </button>
+
+          <p className="text-[11px] text-gray-400 leading-relaxed bg-gray-900/70 border border-gray-800 rounded-xl p-3 font-medium">
+            ※ 同じ班での重複報告や誤送信を防ぐため、報告操作は「捜索班リーダー」の方のみで行い、他の同行者の方は「捜索班同行者（閲覧専用）」をご使用ください。
+          </p>
+        </div>
+
+        {/* 戻るリンク */}
+        <div className="w-full max-w-md text-center">
+          <button
+            type="button"
+            onClick={() => {
+              playButtonSound('ui');
+              selectMode('portal');
+            }}
+            className="inline-flex items-center gap-2 px-5 py-2.5 bg-gray-900 hover:bg-gray-800 active:scale-95 text-xs font-black text-gray-300 rounded-full border border-gray-800 transition-all"
+          >
+            <ArrowLeft size={14} className="text-rescue-500" />
+            起動画面へ戻る
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  // 3. 捜索班リーダー画面 (役割選択画面に戻るための onGoBack を渡す)
+  if (viewMode === 'member_leader') {
+    return <MemberView onGoBack={() => selectMode('member_select')} />;
+  }
+
+  // 4. 捜索班同行者画面 (閲覧専用・役割選択画面に戻るための onGoBack を渡す)
+  if (viewMode === 'member_companion') {
+    return <CompanionView onGoBack={() => selectMode('member_select')} />;
   }
 
   // 3. 本部画面 (ポータルに戻るための setViewMode を渡す)

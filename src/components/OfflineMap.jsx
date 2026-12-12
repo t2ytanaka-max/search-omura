@@ -60,6 +60,7 @@ export default function OfflineMap({ currentPosition, memberTracks = [], reportM
   const [isStyleLoaded, setIsStyleLoaded] = useState(false); // 地図読み込み完了フラグ
   const renderedUserIdsRef = useRef([]); // 前回描画したユーザーIDの記録（クリーンアップ用）
   const renderedReportMarkersRef = useRef([]); // 描画した報告マーカーの記録 (消去用)
+  const lastLocateTimeRef = useRef(0); // 「地図で位置を確認」押下直後の現在地自動引き戻し防止用
 
   // 1. 起動時に IndexedDB のタイルデータをすべてメモリ（State）にロードする
   // これにより transformRequest 内で「同期的」に ObjectURL を返せるようになり、MapLibreがクラッシュしません
@@ -89,7 +90,11 @@ export default function OfflineMap({ currentPosition, memberTracks = [], reportM
   useEffect(() => {
     if (map.current) return;
 
-    const initialCenter = currentPosition ? [currentPosition.lng, currentPosition.lat] : [129.96, 32.90];
+    const hasCenterTarget = centerTarget && typeof centerTarget.lat === 'number' && typeof centerTarget.lng === 'number';
+    const initialCenter = hasCenterTarget
+      ? [centerTarget.lng, centerTarget.lat]
+      : (currentPosition ? [currentPosition.lng, currentPosition.lat] : [129.96, 32.90]);
+    const initialZoom = hasCenterTarget ? (centerTarget.zoom || 16) : 13;
 
     // 同期処理のみの transformRequest
     const transformRequest = (url, resourceType) => {
@@ -134,7 +139,7 @@ export default function OfflineMap({ currentPosition, memberTracks = [], reportM
         ]
       },
       center: initialCenter,
-      zoom: 13,
+      zoom: initialZoom,
       maxZoom: 19,
       transformRequest: transformRequest
     });
@@ -161,7 +166,8 @@ export default function OfflineMap({ currentPosition, memberTracks = [], reportM
 
   // 外部からの指定座標へのスムーズ移動 (「地図で位置を確認」押下時)
   useEffect(() => {
-    if (map.current && centerTarget && typeof centerTarget.lat === 'number' && typeof centerTarget.lng === 'number') {
+    if (map.current && isStyleLoaded && centerTarget && typeof centerTarget.lat === 'number' && typeof centerTarget.lng === 'number') {
+      lastLocateTimeRef.current = Date.now();
       try {
         map.current.flyTo({
           center: [centerTarget.lng, centerTarget.lat],
@@ -172,7 +178,7 @@ export default function OfflineMap({ currentPosition, memberTracks = [], reportM
         console.warn("flyTo failed:", e);
       }
     }
-  }, [centerTarget]);
+  }, [centerTarget, isStyleLoaded]);
 
   // 自分の現在地マーカー更新＆中心移動 (画面オフ時は無駄なイージングアニメーションを行わずバッテリー節約)
   useEffect(() => {
@@ -180,8 +186,8 @@ export default function OfflineMap({ currentPosition, memberTracks = [], reportM
       if (marker.current) {
         marker.current.setLngLat([currentPosition.lng, currentPosition.lat]);
       }
-      // 画面が非表示(スリープ/ポケット収納中)の場合はアニメーション処理を回避してバッテリー消費を抑制
-      if (!document.hidden) {
+      // 「地図で位置を確認」直後の5秒間、および画面非表示時は現在地への引き戻しを回避
+      if (!document.hidden && (Date.now() - lastLocateTimeRef.current) >= 5000) {
         map.current.easeTo({
           center: [currentPosition.lng, currentPosition.lat],
           duration: 1000

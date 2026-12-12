@@ -4,8 +4,10 @@ import OfflineMap from '../components/OfflineMap';
 import { collection, query, onSnapshot, doc, deleteDoc, getDocs } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import NotificationManager from '../components/NotificationManager';
+import ReportAlertModal from '../components/ReportAlertModal';
 import { useSyncQueue } from '../hooks/useSyncQueue';
 import { addToQueue, getQueue, clearMessages } from '../lib/db';
+import { STATUS_NAME_MAP, unlockAudio, playButtonSound, playReportAlertSound, triggerReportVibration } from '../lib/audio';
 
 import { requestNotificationPermission, getNotificationPermission, sendOSNotification, warmupServiceWorker } from '../lib/notification';
 
@@ -61,11 +63,67 @@ export default function MemberView({ onGoBack }) {
 
   const [memberTracks, setMemberTracks] = useState([]); // 他の班の軌跡データ (ST01〜ST04, ST06)
   const [sharedDangerMarkers, setSharedDangerMarkers] = useState([]); // 他の班からも共有された危険箇所ピン (ST05)
+  const [activeReportAlert, setActiveReportAlert] = useState(null); // 他班からの報告ポップアップ
+  const [mapCenterTarget, setMapCenterTarget] = useState(null); // 地図移動ターゲット座標
+  const monitorStartTimeRef = useRef(Date.now());
+  const isLoadedLogsRef = useRef(false);
+  const notifiedLogIdsRef = useRef(new Set());
+  const pendingReportAlertRef = useRef(null);
 
   // 他の班の現在位置・軌跡および危険箇所ピンをFirestoreからリアルタイム同期
   useEffect(() => {
     const q = query(collection(db, 'search_logs'));
     const unsubscribe = onSnapshot(q, (snapshot) => {
+      // 他班（他端末）からの新着報告・メッセージがあれば警報音・通知・ポップアップを発動
+      if (isLoadedLogsRef.current) {
+        snapshot.docChanges().forEach((change) => {
+          if (change.type === 'added') {
+            const docId = change.doc.id;
+            if (notifiedLogIdsRef.current.has(docId)) return;
+            const data = change.doc.data();
+            if (!data.payload) return;
+            const parts = data.payload.split(',');
+            if (parts.length >= 6) {
+              const ts = parseInt(parts[5]);
+              const uId = parts[0] || '';
+              if (ts && ts > monitorStartTimeRef.current && uId !== userId) {
+                notifiedLogIdsRef.current.add(docId);
+                const uName = parts[1] || '団員';
+                const stCode = parts[2] || '';
+                const latNum = parseFloat(parts[3]);
+                const lngNum = parseFloat(parts[4]);
+                const message = parts[6] || '';
+                const statusLabel = STATUS_NAME_MAP[stCode] || '活動報告';
+
+                const alertPayload = {
+                  id: docId,
+                  userId: uId,
+                  userName: uName,
+                  statusCode: stCode,
+                  statusText: statusLabel,
+                  text: message,
+                  lat: latNum,
+                  lng: lngNum,
+                  timestamp: ts || Date.now()
+                };
+
+                playReportAlertSound(stCode);
+                triggerReportVibration(stCode);
+                sendOSNotification(
+                  `🚨 他班からの報告: ${uName} (${statusLabel})`,
+                  message ? `「${message}」` : `${uName}より【${statusLabel}】が届きました。`,
+                  { data: { id: docId } }
+                );
+                setActiveReportAlert(alertPayload);
+                if (document.visibilityState !== 'visible') {
+                  pendingReportAlertRef.current = alertPayload;
+                }
+              }
+            }
+          }
+        });
+      }
+
       const parsedLogs = [];
       const tracksMap = {};
       const latestMembers = {};
@@ -183,6 +241,7 @@ export default function MemberView({ onGoBack }) {
 
       setSharedDangerMarkers(dangerMarkers);
       setMemberTracks(activeTracks);
+      isLoadedLogsRef.current = true;
     });
 
     return () => unsubscribe();
@@ -195,12 +254,20 @@ export default function MemberView({ onGoBack }) {
 
   const pendingInstructionRef = useRef(null);
 
-  // 画面スリープ復帰時（ユーザーが画面を点灯させた瞬間）に、スリープ中に届いていた未確認指示を爆音警報再生！
+  // 画面スリープ復帰時（ユーザーが画面を点灯させた瞬間）に、スリープ中に届いていた未確認指示・報告を再生表示！
   useEffect(() => {
     const handleVisibilityChange = () => {
-      if (document.visibilityState === 'visible' && pendingInstructionRef.current) {
-        setActiveAlert(pendingInstructionRef.current);
-        pendingInstructionRef.current = null;
+      if (document.visibilityState === 'visible') {
+        if (pendingInstructionRef.current) {
+          setActiveAlert(pendingInstructionRef.current);
+          pendingInstructionRef.current = null;
+        }
+        if (pendingReportAlertRef.current) {
+          const pendingReport = pendingReportAlertRef.current;
+          playReportAlertSound(pendingReport.statusCode);
+          setActiveReportAlert(pendingReport);
+          pendingReportAlertRef.current = null;
+        }
       }
     };
     document.addEventListener('visibilitychange', handleVisibilityChange);
@@ -303,80 +370,6 @@ export default function MemberView({ onGoBack }) {
   const showToast = (msg) => {
     setToastMessage(msg);
     setTimeout(() => setToastMessage(''), 3000);
-  };
-
-  const unlockAudio = () => {
-    try {
-      if (window.sharedAudioCtx) {
-        if (window.sharedAudioCtx.state === 'suspended') {
-          window.sharedAudioCtx.resume().catch(() => {});
-        }
-        return;
-      }
-      const AudioContext = window.AudioContext || window.webkitAudioContext;
-      const ctx = new AudioContext();
-      // iOS自動再生制限解除のためのダミー無音再生
-      const buffer = ctx.createBuffer(1, 1, 22050);
-      const source = ctx.createBufferSource();
-      source.buffer = buffer;
-      source.connect(ctx.destination);
-      source.start(0);
-      if (ctx.state === 'suspended') {
-        ctx.resume().catch(() => {});
-      }
-      window.sharedAudioCtx = ctx;
-      console.log("Audio context unlocked successfully.");
-    } catch (e) {
-      console.error("Failed to unlock audio context:", e);
-    }
-  };
-
-  // ボタン押下時の操作確認プッシュ音 (完全オフライン動作・Web Audio API合成)
-  const playButtonSound = (type = 'action') => {
-    try {
-      const AudioContext = window.AudioContext || window.webkitAudioContext;
-      if (!AudioContext) return;
-      let ctx = window.sharedAudioCtx;
-      if (!ctx) {
-        ctx = new AudioContext();
-        window.sharedAudioCtx = ctx;
-      }
-
-      const triggerTone = () => {
-        const now = ctx.currentTime;
-        const osc = ctx.createOscillator();
-        const gain = ctx.createGain();
-        osc.type = 'sine';
-
-        if (type === 'action') {
-          osc.frequency.setValueAtTime(1320, now);
-          gain.gain.setValueAtTime(0.001, now);
-          gain.gain.linearRampToValueAtTime(0.5, now + 0.005);
-          gain.gain.exponentialRampToValueAtTime(0.001, now + 0.08);
-          osc.connect(gain);
-          gain.connect(ctx.destination);
-          osc.start(now);
-          osc.stop(now + 0.085);
-        } else {
-          osc.frequency.setValueAtTime(1046.5, now);
-          gain.gain.setValueAtTime(0.001, now);
-          gain.gain.linearRampToValueAtTime(0.3, now + 0.004);
-          gain.gain.exponentialRampToValueAtTime(0.001, now + 0.055);
-          osc.connect(gain);
-          gain.connect(ctx.destination);
-          osc.start(now);
-          osc.stop(now + 0.06);
-        }
-      };
-
-      if (ctx.state === 'suspended') {
-        ctx.resume().then(triggerTone).catch(() => {});
-      } else {
-        triggerTone();
-      }
-    } catch (e) {
-      console.warn("Failed to play button sound:", e);
-    }
   };
 
   // 位置情報をFirestore送信（キュー経由）する共通関数
@@ -557,6 +550,21 @@ export default function MemberView({ onGoBack }) {
         }} 
       />
 
+      {/* 他班からの報告・メッセージポップアップモーダル */}
+      <ReportAlertModal
+        alert={activeReportAlert}
+        onClose={() => {
+          playButtonSound('ui');
+          setActiveReportAlert(null);
+        }}
+        onLocate={(alert) => {
+          playButtonSound('ui');
+          setMapCenterTarget({ lat: alert.lat, lng: alert.lng, zoom: 16, time: Date.now() });
+          setActiveTab('map');
+          setActiveReportAlert(null);
+        }}
+      />
+
       {/* ヘッダー情報 */}
       <header className="p-4 bg-gray-900 border-b border-gray-800 z-10">
         <div className="flex justify-between items-center">
@@ -575,7 +583,12 @@ export default function MemberView({ onGoBack }) {
               </button>
             )}
             <div>
-              <h1 className="text-lg font-black tracking-tighter text-rescue-500">山岳捜索サポーター</h1>
+              <div className="flex items-center gap-2 flex-wrap">
+                <h1 className="text-lg font-black tracking-tighter text-rescue-500">山岳捜索サポーター</h1>
+                <span className="px-2 py-0.5 rounded-full text-[9px] font-black bg-blue-950 text-blue-300 border border-blue-500/40">
+                  リーダー用（報告・操作）
+                </span>
+              </div>
               <p className="text-[9px] text-gray-400 font-mono tracking-widest uppercase">Search Omura Corps</p>
             </div>
           </div>
@@ -766,6 +779,7 @@ export default function MemberView({ onGoBack }) {
                 memberTracks={mergedMemberTracks} 
                 reportMarkers={mergedMarkers} 
                 onDeleteMarker={handleDeleteMyReport} 
+                centerTarget={mapCenterTarget}
                 onButtonPress={() => playButtonSound('ui')}
               />
             </div>
