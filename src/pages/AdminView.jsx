@@ -38,6 +38,7 @@ export default function AdminView({ onGoBack }) {
   const [targetMember, setTargetMember] = useState('all'); // 'all' or userId
   const [statusMessage, setStatusMessage] = useState('');
   const [activeTab, setActiveTab] = useState('map'); // 'map', 'control', 'logs' (mobile responsive tabs)
+  const [currentPosition, setCurrentPosition] = useState(null); // 本部端末自身の現在地（地図表示専用・送信なし）
   const [activeMessageAlert, setActiveMessageAlert] = useState(null); // 新着メッセージポップアップ
   const [mapCenterTarget, setMapCenterTarget] = useState(null); // 地図移動ターゲット座標
   const [isLogsMinimized, setIsLogsMinimized] = useState(false); // 受信生ログ履歴の最小化状態
@@ -77,6 +78,26 @@ export default function AdminView({ onGoBack }) {
     window.addEventListener('resize', handleWindowResize);
     return () => window.removeEventListener('resize', handleWindowResize);
   }, []);
+
+  // 本部端末自身の現在地を端末内のみでGPS取得（地図上の青い丸表示用・サーバー送信は一切行わない）
+  useEffect(() => {
+    const isMapVisible = isDesktop || activeTab === 'map';
+    if (!isMapVisible) return;
+    if (typeof navigator === 'undefined' || !('geolocation' in navigator)) return;
+
+    const watchId = navigator.geolocation.watchPosition(
+      (pos) => {
+        setCurrentPosition({
+          lat: pos.coords.latitude,
+          lng: pos.coords.longitude
+        });
+      },
+      (err) => console.warn("Admin GPS watch error:", err),
+      { enableHighAccuracy: true, timeout: 10000, maximumAge: 5000 }
+    );
+
+    return () => navigator.geolocation.clearWatch(watchId);
+  }, [isDesktop, activeTab]);
 
   // PC用：分割バーのマウス／タッチドラッグによるサイドバー幅リサイズ
   useEffect(() => {
@@ -919,7 +940,7 @@ export default function AdminView({ onGoBack }) {
             <span>指令</span>
           </button>
         )}
-        <OfflineMap memberTracks={memberTracks} reportMarkers={reportMarkers} onDeleteMarker={handleDeleteMarker} centerTarget={mapCenterTarget} />
+        <OfflineMap currentPosition={currentPosition} memberTracks={memberTracks} reportMarkers={reportMarkers} onDeleteMarker={handleDeleteMarker} centerTarget={mapCenterTarget} />
       </main>
 
       {/* 受信履歴オーバーレイ：モバイルではログタブ選択時にスクロール表示、PCでは右上にコンパクト絶対配置 */}

@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import maplibregl from 'maplibre-gl';
-import { Download, Trash2 } from 'lucide-react';
+import { Download, Trash2, Crosshair } from 'lucide-react';
 import { getDB, cacheTile, getCachedTile, clearTileCache, getCachedTilesCount } from '../lib/db';
 
 // 緯度経度からタイル座標への変換
@@ -115,6 +115,7 @@ export default function OfflineMap({ currentPosition, memberTracks = [], reportM
   const renderedUserIdsRef = useRef([]); // 前回描画したユーザーIDの記録（クリーンアップ用）
   const renderedReportMarkersRef = useRef([]); // 描画した報告マーカーの記録 (消去用)
   const lastLocateTimeRef = useRef(0); // 「地図で位置を確認」押下直後の現在地自動引き戻し防止用
+  const hasCenteredOnSelfRef = useRef(false); // 初回現在地自動センタリング済みフラグ
 
   // 1. 起動時に IndexedDB のタイルデータをすべてメモリ（State）にロードする
   // これにより transformRequest 内で「同期的」に ObjectURL を返せるようになり、MapLibreがクラッシュしません
@@ -208,13 +209,17 @@ export default function OfflineMap({ currentPosition, memberTracks = [], reportM
       if (map.current) map.current.resize();
     }, 500);
 
-    // 現在地マーカー (位置情報が渡されている場合＝団員画面のみ表示)
-    if (currentPosition) {
+    // 自分の現在地マーカー (青い丸印)
+    if (currentPosition && typeof currentPosition.lat === 'number' && typeof currentPosition.lng === 'number' && !isNaN(currentPosition.lat) && !isNaN(currentPosition.lng)) {
       const el = document.createElement('div');
-      el.className = 'w-6 h-6 bg-blue-500 border-4 border-white rounded-full shadow-lg animate-pulse';
-      marker.current = new maplibregl.Marker(el)
-        .setLngLat(initialCenter)
+      el.className = 'w-5 h-5 bg-blue-500 border-[3px] border-white rounded-full shadow-[0_0_12px_rgba(59,130,246,0.9)] animate-pulse';
+      el.title = 'あなたの現在地';
+      marker.current = new maplibregl.Marker({ element: el, anchor: 'center' })
+        .setLngLat([currentPosition.lng, currentPosition.lat])
         .addTo(map.current);
+      if (!hasCenterTarget) {
+        hasCenteredOnSelfRef.current = true;
+      }
     }
   }, [cachedTilesMap]); // キャッシュがロードされたら地図を再初期化または追従
 
@@ -246,21 +251,32 @@ export default function OfflineMap({ currentPosition, memberTracks = [], reportM
     }
   }, [centerTarget, isStyleLoaded]);
 
-  // 自分の現在地マーカー更新＆中心移動 (画面オフ時は無駄なイージングアニメーションを行わずバッテリー節約)
+  // 自分の現在地マーカー（青い丸印）の生成・位置追従
   useEffect(() => {
-    if (map.current && currentPosition) {
-      if (marker.current) {
-        marker.current.setLngLat([currentPosition.lng, currentPosition.lat]);
-      }
-      // 「地図で位置を確認」直後の5秒間、および画面非表示時は現在地への引き戻しを回避
-      if (!document.hidden && (Date.now() - lastLocateTimeRef.current) >= 5000) {
-        map.current.easeTo({
-          center: [currentPosition.lng, currentPosition.lat],
-          duration: 1000
-        });
-      }
+    if (!map.current || !currentPosition || typeof currentPosition.lat !== 'number' || typeof currentPosition.lng !== 'number' || isNaN(currentPosition.lat) || isNaN(currentPosition.lng)) {
+      return;
     }
-  }, [currentPosition]);
+
+    if (!marker.current) {
+      const el = document.createElement('div');
+      el.className = 'w-5 h-5 bg-blue-500 border-[3px] border-white rounded-full shadow-[0_0_12px_rgba(59,130,246,0.9)] animate-pulse';
+      el.title = 'あなたの現在地';
+      marker.current = new maplibregl.Marker({ element: el, anchor: 'center' })
+        .setLngLat([currentPosition.lng, currentPosition.lat])
+        .addTo(map.current);
+    } else {
+      marker.current.setLngLat([currentPosition.lng, currentPosition.lat]);
+    }
+
+    // 初回のみ現在地へ自動移動し、以降は他班・現場閲覧を妨げないよう追従引き戻しを行わない
+    if (!hasCenteredOnSelfRef.current && !centerTarget && !document.hidden && (Date.now() - lastLocateTimeRef.current) >= 5000) {
+      hasCenteredOnSelfRef.current = true;
+      map.current.easeTo({
+        center: [currentPosition.lng, currentPosition.lat],
+        duration: 800
+      });
+    }
+  }, [currentPosition, centerTarget]);
 
   // 他の団員の軌跡・現在地を描画
   useEffect(() => {
@@ -655,6 +671,29 @@ export default function OfflineMap({ currentPosition, memberTracks = [], reportM
           </div>
         )}
       </div>
+
+      {/* 自分の現在地へ移動するボタン */}
+      {currentPosition && typeof currentPosition.lat === 'number' && typeof currentPosition.lng === 'number' && (
+        <button
+          type="button"
+          onClick={() => {
+            if (onButtonPress) onButtonPress();
+            if (map.current) {
+              lastLocateTimeRef.current = Date.now();
+              map.current.flyTo({
+                center: [currentPosition.lng, currentPosition.lat],
+                zoom: Math.max(map.current.getZoom(), 15),
+                essential: true
+              });
+            }
+          }}
+          title="自分の現在地へ移動"
+          className="absolute bottom-9 right-3 z-10 px-3 py-2 bg-gray-900/90 hover:bg-blue-600 active:scale-95 text-white text-xs font-black rounded-full border border-blue-400/50 shadow-xl flex items-center gap-1.5 transition-all cursor-pointer"
+        >
+          <Crosshair size={15} className="text-blue-400" />
+          <span>現在地</span>
+        </button>
+      )}
 
       {/* コピーライト表記 */}
       <div className="absolute bottom-2 right-2 z-10 px-2 py-0.5 bg-black/55 text-white text-[9px] font-bold rounded">
