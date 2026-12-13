@@ -171,15 +171,32 @@ export const onRequestPost = async ({ request, env }) => {
   }
 
   const pushPayload = { title, body, url, tag };
+  const sendWebPushWithRetry = async (sub) => {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const res = await sendWebPush({
+          subscription: sub,
+          payload: pushPayload,
+          vapidPublicKey,
+          vapidPrivateKey,
+          vapidSubject
+        });
+        if (res.ok || (res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429)) {
+          return res;
+        }
+      } catch (e) {
+        if (attempt === 1) throw e;
+      }
+      if (attempt === 0) {
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+      }
+    }
+    return { ok: false, status: 503 };
+  };
+
   const results = await Promise.allSettled(
     targets.map(async (sub) => {
-      const res = await sendWebPush({
-        subscription: sub,
-        payload: pushPayload,
-        vapidPublicKey,
-        vapidPrivateKey,
-        vapidSubject
-      });
+      const res = await sendWebPushWithRetry(sub);
       return { sub, res };
     })
   );

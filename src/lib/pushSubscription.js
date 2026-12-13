@@ -199,18 +199,76 @@ export const unsubscribeFromWebPush = async () => {
   }
 };
 
+// 指定時間待機しつつ、端末がオンライン復帰した場合は即座に待機を切り上げるヘルパー
+const waitWithOnlineWakeup = (ms) => {
+  return new Promise((resolve) => {
+    let timerId = null;
+    const done = () => {
+      if (timerId) {
+        clearTimeout(timerId);
+        timerId = null;
+      }
+      if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+        window.removeEventListener('online', onOnline);
+      }
+      resolve();
+    };
+    const onOnline = () => done();
+
+    timerId = setTimeout(done, ms);
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('online', onOnline, { once: true });
+    }
+  });
+};
+
 // サーバー関数 (/api/push) を呼び出してアプリ未起動・スリープ中の端末へプッシュ通知を送信
-export const triggerServerPush = async (payload) => {
-  try {
-    if (typeof fetch !== 'function') return;
-    await fetch('/api/push', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify(payload)
-    });
-  } catch (e) {
-    // 圏外やローカル開発環境ではエラーを出さずに安全にスキップ
+// 衛星通信や山岳電波の瞬断に備え、一時エラー・タイムアウト時は指数バックオフで自動再送信する
+export const triggerServerPush = async (payload, options = {}) => {
+  if (typeof fetch !== 'function') return false;
+
+  const maxRetries = typeof options.maxRetries === 'number' ? options.maxRetries : 3;
+  const retryDelays = Array.isArray(options.retryDelays) ? options.retryDelays : [3000, 6000, 12000];
+  const timeoutMs = typeof options.timeoutMs === 'number' ? options.timeoutMs : 8000;
+  const serializedBody = JSON.stringify(payload);
+
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    let timerId = null;
+    try {
+      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      if (controller) {
+        timerId = setTimeout(() => controller.abort(), timeoutMs);
+      }
+
+      const res = await fetch('/api/push', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json'
+        },
+        body: serializedBody,
+        ...(controller ? { signal: controller.signal } : {})
+      });
+
+      if (timerId) clearTimeout(timerId);
+
+      if (res.ok) {
+        return true;
+      }
+
+      // 400番台(408・429以外)は再試行しても成功しないため即終了
+      if (res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429) {
+        return false;
+      }
+    } catch (e) {
+      if (timerId) clearTimeout(timerId);
+      // ネットワークエラーやタイムアウト時は再試行へ進む
+    }
+
+    if (attempt < maxRetries) {
+      const waitMs = retryDelays[attempt] ?? retryDelays[retryDelays.length - 1] ?? 3000;
+      await waitWithOnlineWakeup(waitMs);
+    }
   }
+
+  return false;
 };
