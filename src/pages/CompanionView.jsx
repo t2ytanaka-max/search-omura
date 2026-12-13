@@ -30,7 +30,12 @@ import {
   sendOSNotification,
   warmupServiceWorker
 } from '../lib/notification';
-import { subscribeToWebPush } from '../lib/pushSubscription';
+import {
+  subscribeToWebPush,
+  getNotificationsEnabled,
+  setNotificationsEnabled,
+  unsubscribeFromWebPush
+} from '../lib/pushSubscription';
 
 const READ_STORAGE_KEY = 'companion_read_instruction_ids';
 
@@ -56,6 +61,9 @@ export default function CompanionView({ onGoBack }) {
   const [activeReportAlert, setActiveReportAlert] = useState(null);
   const [mapCenterTarget, setMapCenterTarget] = useState(null);
   const [notifPermission, setNotifPermission] = useState(() => getNotificationPermission());
+  const [notificationsEnabled, setNotificationsEnabledState] = useState(() => getNotificationsEnabled());
+  const [isTogglingNotif, setIsTogglingNotif] = useState(false);
+  const [toastMessage, setToastMessage] = useState('');
   const [isOnline, setIsOnline] = useState(() => (typeof navigator !== 'undefined' ? navigator.onLine : true));
 
   const monitorStartTime = useRef(Date.now());
@@ -66,6 +74,16 @@ export default function CompanionView({ onGoBack }) {
   const readIdsRef = useRef(new Set(readInstructionIds));
   const pendingInstructionRef = useRef(null);
   const pendingReportAlertRef = useRef(null);
+  const notificationsEnabledRef = useRef(notificationsEnabled);
+
+  useEffect(() => {
+    notificationsEnabledRef.current = notificationsEnabled;
+  }, [notificationsEnabled]);
+
+  const showToast = (msg) => {
+    setToastMessage(msg);
+    setTimeout(() => setToastMessage(''), 3000);
+  };
 
   useEffect(() => {
     readIdsRef.current = new Set(readInstructionIds);
@@ -81,10 +99,10 @@ export default function CompanionView({ onGoBack }) {
     setReadInstructionIds(prev => (prev.includes(instId) ? prev : [...prev, instId]));
   };
 
-  // Service Worker ウォームアップ、Web Push購読最新化、通信状態監視
+  // Service Worker ウォームアップ、通知ONかつ許可済みならWeb Push購読最新化、通信状態監視
   useEffect(() => {
     warmupServiceWorker();
-    if (getNotificationPermission() === 'granted') {
+    if (getNotificationsEnabled() && getNotificationPermission() === 'granted') {
       subscribeToWebPush({ role: 'companion', userId: 'companion' });
     }
 
@@ -99,10 +117,49 @@ export default function CompanionView({ onGoBack }) {
     };
   }, []);
 
+  // アプリ内の通知 ON/OFF トグル切り替え
+  const handleToggleNotifications = async () => {
+    if (isTogglingNotif) return;
+    playButtonSound('ui');
+    setIsTogglingNotif(true);
+    try {
+      if (notificationsEnabled) {
+        setNotificationsEnabled(false);
+        setNotificationsEnabledState(false);
+        notificationsEnabledRef.current = false;
+        pendingInstructionRef.current = null;
+        pendingReportAlertRef.current = null;
+        setActiveInstructionAlert(null);
+        setActiveReportAlert(null);
+        await unsubscribeFromWebPush();
+        showToast('通知をOFFにしました');
+      } else {
+        setNotificationsEnabled(true);
+        setNotificationsEnabledState(true);
+        notificationsEnabledRef.current = true;
+        let perm = getNotificationPermission();
+        if (perm === 'default') {
+          perm = await requestNotificationPermission();
+          setNotifPermission(perm);
+        }
+        if (perm === 'granted') {
+          await subscribeToWebPush({ role: 'companion', userId: 'companion' });
+          showToast('通知をONにしました');
+        } else if (perm === 'denied') {
+          showToast('画面内の通知をONにしました（OS通知は端末設定が必要です）');
+        } else {
+          showToast('通知をONにしました');
+        }
+      }
+    } finally {
+      setIsTogglingNotif(false);
+    }
+  };
+
   // スリープ復帰時（画面点灯時）に未確認の指示や報告があれば即座にモーダル＋音を再表示
   useEffect(() => {
     const handleVisibilityChange = () => {
-      if (document.visibilityState === 'visible') {
+      if (document.visibilityState === 'visible' && notificationsEnabledRef.current) {
         if (pendingInstructionRef.current) {
           setActiveInstructionAlert(pendingInstructionRef.current);
           pendingInstructionRef.current = null;
@@ -140,8 +197,8 @@ export default function CompanionView({ onGoBack }) {
   useEffect(() => {
     const q = query(collection(db, 'search_logs'), orderBy('timestamp', 'asc'));
     const unsubscribe = onSnapshot(q, (snapshot) => {
-      // 新着報告を検知して全班・自班にかかわらず警報音・通知・ポップアップを発動
-      if (isLoadedLogsRef.current) {
+      // 新着報告を検知して全班・自班にかかわらず警報音・通知・ポップアップを発動 (通知ON時のみ)
+      if (isLoadedLogsRef.current && notificationsEnabledRef.current) {
         snapshot.docChanges().forEach((change) => {
           if (change.type === 'added') {
             const docId = change.doc.id;
@@ -369,7 +426,7 @@ export default function CompanionView({ onGoBack }) {
         }
       });
 
-      if (isLoadedInstRef.current) {
+      if (isLoadedInstRef.current && notificationsEnabledRef.current) {
         snapshot.docChanges().forEach((change) => {
           if (change.type === 'added') {
             const docId = change.doc.id;
@@ -499,7 +556,21 @@ export default function CompanionView({ onGoBack }) {
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-2 shrink-0 flex-wrap justify-end">
+            <button
+              type="button"
+              disabled={isTogglingNotif}
+              onClick={handleToggleNotifications}
+              title={notificationsEnabled ? '通知をOFFにする' : '通知をONにする'}
+              className={`px-2.5 py-1 rounded-full text-[10px] font-black border transition-all active:scale-95 disabled:opacity-50 ${
+                notificationsEnabled
+                  ? 'bg-emerald-950/70 text-emerald-300 border-emerald-500/40'
+                  : 'bg-gray-800 text-gray-400 border-gray-700'
+              }`}
+            >
+              {notificationsEnabled ? '🔔 通知ON' : '🔕 通知OFF'}
+            </button>
+
             {isOnline ? (
               <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-black bg-blue-950 text-blue-400 border border-blue-500/30">
                 <Wifi size={10} />
@@ -514,8 +585,8 @@ export default function CompanionView({ onGoBack }) {
           </div>
         </div>
 
-        {/* スリープ通知許可を促すバナー */}
-        {notifPermission === 'default' && (
+        {/* スリープ通知許可を促すバナー (通知ONかつ未許可の場合のみ表示) */}
+        {notificationsEnabled && notifPermission === 'default' && (
           <div className="mt-2.5 bg-yellow-950/40 border border-yellow-700/50 p-2.5 rounded-xl flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <span className="text-base animate-bounce">🔔</span>
@@ -543,6 +614,11 @@ export default function CompanionView({ onGoBack }) {
 
       {/* メインコンテンツ */}
       <main className="flex-1 relative overflow-hidden">
+        {toastMessage && (
+          <div className="absolute top-4 left-1/2 -translate-x-1/2 z-40 bg-rescue-600 text-white text-xs font-black px-4 py-2 rounded-full shadow-lg">
+            {toastMessage}
+          </div>
+        )}
         {/* タブ1: 地図 (閲覧専用のため削除コールバックは渡さない) */}
         {activeTab === 'map' && (
           <div className="w-full h-full">

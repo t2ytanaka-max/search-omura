@@ -1,7 +1,30 @@
 // 端末の Web Push 購読登録（Firestore保存）およびサーバープッシュ送信トリガー
-import { doc, setDoc } from 'firebase/firestore';
+import { doc, setDoc, deleteDoc } from 'firebase/firestore';
 import { db } from './firebase';
 import { VAPID_PUBLIC_KEY } from '../config/push';
+
+const NOTIF_ENABLED_KEY = 'search_notifications_enabled';
+const SUB_DOC_ID_KEY = 'search_push_sub_doc_id';
+
+// 端末ごとの通知 ON/OFF 設定を取得 (デフォルトは ON)
+export const getNotificationsEnabled = () => {
+  try {
+    if (typeof localStorage === 'undefined') return true;
+    return localStorage.getItem(NOTIF_ENABLED_KEY) !== 'false';
+  } catch (e) {
+    return true;
+  }
+};
+
+// 端末ごとの通知 ON/OFF 設定を保存
+export const setNotificationsEnabled = (enabled) => {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.setItem(NOTIF_ENABLED_KEY, enabled ? 'true' : 'false');
+  } catch (e) {
+    // 無視
+  }
+};
 
 const urlBase64ToUint8Array = (base64String) => {
   const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
@@ -47,6 +70,10 @@ const makeSubscriptionDocId = async (endpoint) => {
 // Web Push の購読登録または最新化を行い Firestore へ保存
 export const subscribeToWebPush = async ({ role, userId }) => {
   try {
+    if (!getNotificationsEnabled()) {
+      return null;
+    }
+
     if (
       typeof window === 'undefined' ||
       !('serviceWorker' in navigator) ||
@@ -100,10 +127,75 @@ export const subscribeToWebPush = async ({ role, userId }) => {
       updatedAt: Date.now()
     });
 
+    try {
+      localStorage.setItem(SUB_DOC_ID_KEY, docId);
+    } catch (e) {
+      // 無視
+    }
+
     return sub;
   } catch (e) {
     console.warn("Web Push subscription skipped/failed:", e);
     return null;
+  }
+};
+
+// Web Push の購読を解除し Firestore の購読情報も削除する (通知OFF時)
+export const unsubscribeFromWebPush = async () => {
+  try {
+    let savedDocId = null;
+    try {
+      if (typeof localStorage !== 'undefined') {
+        savedDocId = localStorage.getItem(SUB_DOC_ID_KEY);
+      }
+    } catch (e) {
+      // 無視
+    }
+
+    let endpointDocId = null;
+    if (
+      typeof window !== 'undefined' &&
+      'serviceWorker' in navigator &&
+      'PushManager' in window
+    ) {
+      const reg = await navigator.serviceWorker.ready;
+      if (reg && reg.pushManager) {
+        const sub = await reg.pushManager.getSubscription();
+        if (sub) {
+          endpointDocId = await makeSubscriptionDocId(sub.endpoint);
+          try {
+            await deleteDoc(doc(db, 'push_subscriptions', endpointDocId));
+          } catch (delErr) {
+            console.warn("Failed to delete push subscription doc:", delErr);
+          }
+          try {
+            await sub.unsubscribe();
+          } catch (unsubErr) {
+            console.warn("Failed to unsubscribe push manager:", unsubErr);
+          }
+        }
+      }
+    }
+
+    if (savedDocId && savedDocId !== endpointDocId) {
+      try {
+        await deleteDoc(doc(db, 'push_subscriptions', savedDocId));
+      } catch (delErr) {
+        console.warn("Failed to delete saved push subscription doc:", delErr);
+      }
+    }
+
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.removeItem(SUB_DOC_ID_KEY);
+      }
+    } catch (e) {
+      // 無視
+    }
+    return true;
+  } catch (e) {
+    console.warn("Web Push unsubscribe failed:", e);
+    return false;
   }
 };
 

@@ -4,7 +4,13 @@ import OfflineMap from '../components/OfflineMap';
 import { collection, query, onSnapshot, orderBy, addDoc, serverTimestamp, getDocs, deleteDoc, doc } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import { sendOSNotification, requestNotificationPermission, getNotificationPermission } from '../lib/notification';
-import { subscribeToWebPush, triggerServerPush } from '../lib/pushSubscription';
+import {
+  subscribeToWebPush,
+  triggerServerPush,
+  getNotificationsEnabled,
+  setNotificationsEnabled,
+  unsubscribeFromWebPush
+} from '../lib/pushSubscription';
 
 const STATUS_MAP = {
   'ST01': { text: '捜索中', color: 'text-white bg-blue-600 border border-blue-500' },
@@ -37,6 +43,8 @@ export default function AdminView({ onGoBack }) {
   const [isLogsMinimized, setIsLogsMinimized] = useState(false); // 受信生ログ履歴の最小化状態
   const [reportMarkers, setReportMarkers] = useState([]); // 報告されたマーカー(要救助者発見、危険箇所など)
   const [notifPermission, setNotifPermission] = useState(() => getNotificationPermission());
+  const [notificationsEnabled, setNotificationsEnabledState] = useState(() => getNotificationsEnabled());
+  const [isTogglingNotif, setIsTogglingNotif] = useState(false);
   const [showClearLogsModal, setShowClearLogsModal] = useState(false); // 受信履歴一括削除2択モーダル
   const [isDesktop, setIsDesktop] = useState(() => (typeof window !== 'undefined' ? window.innerWidth >= 768 : false));
   const [sidebarWidth, setSidebarWidth] = useState(() => {
@@ -55,6 +63,11 @@ export default function AdminView({ onGoBack }) {
   const isLoadedRef = useRef(false);
 
   const pendingMessageAlertRef = useRef(null);
+  const notificationsEnabledRef = useRef(notificationsEnabled);
+
+  useEffect(() => {
+    notificationsEnabledRef.current = notificationsEnabled;
+  }, [notificationsEnabled]);
 
   // 画面幅のデスクトップ/モバイル判定を同期
   useEffect(() => {
@@ -114,6 +127,7 @@ export default function AdminView({ onGoBack }) {
   }, [isResizing]);
 
   useEffect(() => {
+    if (!getNotificationsEnabled()) return;
     requestNotificationPermission().then((res) => {
       setNotifPermission(res);
       if (res === 'granted') {
@@ -122,10 +136,47 @@ export default function AdminView({ onGoBack }) {
     });
   }, []);
 
+  // アプリ内の通知 ON/OFF トグル切り替え
+  const handleToggleNotifications = async () => {
+    if (isTogglingNotif) return;
+    setIsTogglingNotif(true);
+    try {
+      if (notificationsEnabled) {
+        setNotificationsEnabled(false);
+        setNotificationsEnabledState(false);
+        notificationsEnabledRef.current = false;
+        pendingMessageAlertRef.current = null;
+        setActiveMessageAlert(null);
+        await unsubscribeFromWebPush();
+        setStatusMessage('通知をOFFにしました（アプリ未起動時も届きません）');
+      } else {
+        setNotificationsEnabled(true);
+        setNotificationsEnabledState(true);
+        notificationsEnabledRef.current = true;
+        let perm = getNotificationPermission();
+        if (perm === 'default') {
+          perm = await requestNotificationPermission();
+          setNotifPermission(perm);
+        }
+        if (perm === 'granted') {
+          await subscribeToWebPush({ role: 'admin', userId: 'admin' });
+          setStatusMessage('通知をONにしました');
+        } else if (perm === 'denied') {
+          setStatusMessage('画面内の通知音・ポップアップをONにしました（OS通知は端末設定で許可が必要です）');
+        } else {
+          setStatusMessage('画面内の通知音・ポップアップをONにしました');
+        }
+      }
+      setTimeout(() => setStatusMessage(''), 4000);
+    } finally {
+      setIsTogglingNotif(false);
+    }
+  };
+
   // 本部画面がスリープ復帰時（画面点灯時）に未確認現場報告があれば即座にチャイム音＋ポップアップ表示
   useEffect(() => {
     const handleVisibilityChange = () => {
-      if (document.visibilityState === 'visible' && pendingMessageAlertRef.current) {
+      if (document.visibilityState === 'visible' && notificationsEnabledRef.current && pendingMessageAlertRef.current) {
         setActiveMessageAlert(pendingMessageAlertRef.current);
         pendingMessageAlertRef.current = null;
       }
@@ -221,8 +272,8 @@ export default function AdminView({ onGoBack }) {
       const tracksMap = {};
       const latestMembers = {};
 
-      // 新着変更を検知して通知 (初期読み込み完了後かつ起動時刻より新しい場合にトリガー)
-      if (isLoadedRef.current) {
+      // 新着変更を検知して通知 (初期読み込み完了後・通知ON設定時かつ起動時刻より新しい場合にトリガー)
+      if (isLoadedRef.current && notificationsEnabledRef.current) {
         snapshot.docChanges().forEach((change) => {
           if (change.type === 'added') {
             const data = change.doc.data();
@@ -564,7 +615,7 @@ export default function AdminView({ onGoBack }) {
     >
       
       {/* スリープ・ロック時通知許可案内バナー */}
-      {notifPermission === 'default' && (
+      {notificationsEnabled && notifPermission === 'default' && (
         <div className="w-full bg-yellow-500/20 border-b border-yellow-500/50 p-2 text-center text-xs font-black text-yellow-300 flex items-center justify-center gap-2 z-50 shrink-0">
           {notifPermission === 'unsupported' ? (
             <span>ℹ️ お使いのiPhone(iOS15以前)はiOS仕様によりスリープWeb通知非対応ですが、画面表示中の地図・全報告・着信音機能は100%ご利用いただけます。</span>
@@ -622,6 +673,19 @@ export default function AdminView({ onGoBack }) {
         >
           受信履歴
         </button>
+        <button
+          type="button"
+          disabled={isTogglingNotif}
+          onClick={handleToggleNotifications}
+          title={notificationsEnabled ? '通知をOFFにする' : '通知をONにする'}
+          className={`ml-1 px-2.5 py-2 rounded-xl text-xs font-black border transition-all active:scale-95 shrink-0 disabled:opacity-50 ${
+            notificationsEnabled
+              ? 'bg-emerald-950/70 text-emerald-300 border-emerald-500/50'
+              : 'bg-gray-800 text-gray-400 border-gray-700'
+          }`}
+        >
+          {notificationsEnabled ? '🔔 ON' : '🔕 OFF'}
+        </button>
       </div>
 
       {/* メイン分割コンテナ (PCは横並び・リサイズ可能、モバイルはタブ切替) */}
@@ -655,6 +719,18 @@ export default function AdminView({ onGoBack }) {
               </button>
             )}
           </div>
+          <button
+            type="button"
+            disabled={isTogglingNotif}
+            onClick={handleToggleNotifications}
+            className={`mt-4 w-full py-2 px-3 rounded-xl text-xs font-black border flex items-center justify-center gap-1.5 transition-all active:scale-95 cursor-pointer disabled:opacity-50 ${
+              notificationsEnabled
+                ? 'bg-emerald-950/70 hover:bg-emerald-900/70 text-emerald-300 border-emerald-500/50'
+                : 'bg-gray-800 hover:bg-gray-700 text-gray-400 border-gray-700'
+            }`}
+          >
+            <span>{notificationsEnabled ? '🔔 通知 ON（受信中）' : '🔕 通知 OFF（停止中）'}</span>
+          </button>
         </div>
 
         {/* 団員一覧ステータス */}

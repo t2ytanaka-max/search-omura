@@ -8,7 +8,12 @@ import ReportAlertModal from '../components/ReportAlertModal';
 import { useSyncQueue } from '../hooks/useSyncQueue';
 import { addToQueue, getQueue, clearMessages } from '../lib/db';
 import { STATUS_NAME_MAP, unlockAudio, playButtonSound, playReportAlertSound, triggerReportVibration } from '../lib/audio';
-import { subscribeToWebPush } from '../lib/pushSubscription';
+import {
+  subscribeToWebPush,
+  getNotificationsEnabled,
+  setNotificationsEnabled,
+  unsubscribeFromWebPush
+} from '../lib/pushSubscription';
 
 import { requestNotificationPermission, getNotificationPermission, sendOSNotification, warmupServiceWorker } from '../lib/notification';
 
@@ -38,7 +43,14 @@ export default function MemberView({ onGoBack }) {
     return localStorage.getItem('search_is_searching') === 'true';
   });
   const [notifPermission, setNotifPermission] = useState(() => getNotificationPermission());
+  const [notificationsEnabled, setNotificationsEnabledState] = useState(() => getNotificationsEnabled());
+  const [isTogglingNotif, setIsTogglingNotif] = useState(false);
+  const notificationsEnabledRef = useRef(notificationsEnabled);
   const autoReportTimerRef = useRef(null);
+
+  useEffect(() => {
+    notificationsEnabledRef.current = notificationsEnabled;
+  }, [notificationsEnabled]);
   const [activeAlert, setActiveAlert] = useState(null);
   const [toastMessage, setToastMessage] = useState('');
   const [messageText, setMessageText] = useState('');
@@ -57,10 +69,10 @@ export default function MemberView({ onGoBack }) {
     localStorage.setItem('search_my_reports', JSON.stringify(myReports));
   }, [myReports]);
 
-  // アプリ起動時に Service Worker 通知エンジンを即座にウォームアップし、許可済みならWeb Push購読を最新化
+  // アプリ起動時に Service Worker 通知エンジンを即座にウォームアップし、通知ONかつ許可済みならWeb Push購読を最新化
   useEffect(() => {
     warmupServiceWorker();
-    if (getNotificationPermission() === 'granted') {
+    if (getNotificationsEnabled() && getNotificationPermission() === 'granted') {
       subscribeToWebPush({ role: 'leader', userId });
     }
   }, [userId]);
@@ -112,8 +124,8 @@ export default function MemberView({ onGoBack }) {
   useEffect(() => {
     const q = query(collection(db, 'search_logs'));
     const unsubscribe = onSnapshot(q, (snapshot) => {
-      // 他班（他端末）からの新着報告・メッセージがあれば警報音・通知・ポップアップを発動
-      if (isLoadedLogsRef.current) {
+      // 他班（他端末）からの新着報告・メッセージがあれば警報音・通知・ポップアップを発動 (通知ON時のみ)
+      if (isLoadedLogsRef.current && notificationsEnabledRef.current) {
         snapshot.docChanges().forEach((change) => {
           if (change.type === 'added') {
             const docId = change.doc.id;
@@ -408,15 +420,17 @@ export default function MemberView({ onGoBack }) {
   useEffect(() => {
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'visible') {
-        if (pendingInstructionRef.current) {
-          setActiveAlert(pendingInstructionRef.current);
-          pendingInstructionRef.current = null;
-        }
-        if (pendingReportAlertRef.current) {
-          const pendingReport = pendingReportAlertRef.current;
-          playReportAlertSound(pendingReport.statusCode);
-          setActiveReportAlert(pendingReport);
-          pendingReportAlertRef.current = null;
+        if (notificationsEnabledRef.current) {
+          if (pendingInstructionRef.current) {
+            setActiveAlert(pendingInstructionRef.current);
+            pendingInstructionRef.current = null;
+          }
+          if (pendingReportAlertRef.current) {
+            const pendingReport = pendingReportAlertRef.current;
+            playReportAlertSound(pendingReport.statusCode);
+            setActiveReportAlert(pendingReport);
+            pendingReportAlertRef.current = null;
+          }
         }
         // スリープ中に10分以上経過していれば、画面点灯時に1点を自動記録して足跡を補填
         if (isSearchingRef.current && (Date.now() - lastAutoPointTimeRef.current) >= AUTO_POINT_INTERVAL_MS) {
@@ -428,6 +442,45 @@ export default function MemberView({ onGoBack }) {
     return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
   }, []);
 
+  // アプリ内の通知 ON/OFF トグル切り替え
+  const handleToggleNotifications = async () => {
+    if (isTogglingNotif) return;
+    playButtonSound('ui');
+    setIsTogglingNotif(true);
+    try {
+      if (notificationsEnabled) {
+        setNotificationsEnabled(false);
+        setNotificationsEnabledState(false);
+        notificationsEnabledRef.current = false;
+        pendingInstructionRef.current = null;
+        pendingReportAlertRef.current = null;
+        setActiveAlert(null);
+        setActiveReportAlert(null);
+        await unsubscribeFromWebPush();
+        showToast('通知をOFFにしました');
+      } else {
+        setNotificationsEnabled(true);
+        setNotificationsEnabledState(true);
+        notificationsEnabledRef.current = true;
+        let perm = getNotificationPermission();
+        if (perm === 'default') {
+          perm = await requestNotificationPermission();
+          setNotifPermission(perm);
+        }
+        if (perm === 'granted') {
+          await subscribeToWebPush({ role: 'leader', userId });
+          showToast('通知をONにしました');
+        } else if (perm === 'denied') {
+          showToast('画面内の通知をONにしました（OS通知は端末設定が必要です）');
+        } else {
+          showToast('通知をONにしました');
+        }
+      }
+    } finally {
+      setIsTogglingNotif(false);
+    }
+  };
+
   // 1. 同期・キュー監視カスタムフック
   const {
     isOnline,
@@ -438,8 +491,8 @@ export default function MemberView({ onGoBack }) {
     loadLocalMessages,
     triggerSync
   } = useSyncQueue(userId, (newInstructionMsg) => {
-    // 新着指示があった時のコールバック (画面内モーダル ＋ スリープ中OS通知の両方を同時トリガー)
-    if (newInstructionMsg) {
+    // 新着指示があった時のコールバック (通知ON時のみモーダル＋OS通知をトリガー)
+    if (newInstructionMsg && notificationsEnabledRef.current) {
       setActiveAlert(newInstructionMsg);
       if (document.visibilityState !== 'visible') {
         pendingInstructionRef.current = newInstructionMsg;
@@ -668,7 +721,22 @@ export default function MemberView({ onGoBack }) {
             </div>
           </div>
           
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2 flex-wrap justify-end">
+            {/* 通知 ON / OFF トグルボタン */}
+            <button
+              type="button"
+              disabled={isTogglingNotif}
+              onClick={handleToggleNotifications}
+              title={notificationsEnabled ? '通知をOFFにする' : '通知をONにする'}
+              className={`px-2.5 py-1 rounded-full text-[10px] font-black border transition-all active:scale-95 disabled:opacity-50 ${
+                notificationsEnabled
+                  ? 'bg-emerald-950/70 text-emerald-300 border-emerald-500/40'
+                  : 'bg-gray-800 text-gray-400 border-gray-700'
+              }`}
+            >
+              {notificationsEnabled ? '🔔 通知ON' : '🔕 通知OFF'}
+            </button>
+
             {/* 通信ステータスインジケータ (オンライン / 衛星接続中 / 圏外) */}
             {networkStatus === 'online' && (
               <div className="flex items-center gap-1.5 px-3 py-1 rounded-full text-[10px] font-black bg-blue-950 text-blue-400 border border-blue-500/30">
@@ -696,8 +764,8 @@ export default function MemberView({ onGoBack }) {
           </div>
         </div>
 
-        {/* スリープ通知許可を促すバナー (通知未許可かつ対応端末の場合のみ表示) */}
-        {notifPermission === 'default' && (
+        {/* スリープ通知許可を促すバナー (通知ONかつ未許可の場合のみ表示) */}
+        {notificationsEnabled && notifPermission === 'default' && (
           <div className="mt-2.5 bg-yellow-950/40 border border-yellow-700/50 p-2.5 rounded-xl flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <span className="text-base animate-bounce">🔔</span>
