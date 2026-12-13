@@ -22,38 +22,32 @@ import {
   BatteryCharging
 } from 'lucide-react';
 import { APP_VERSION } from '../config/version';
+import AppHeader from '../components/AppHeader';
 
 export default function GuideView({ onGoBack }) {
   return (
     <div className="h-[100dvh] w-full bg-gray-950 text-white font-sans overflow-y-auto select-none">
-      {/* ナビゲーションバー */}
-      <header className="sticky top-0 bg-gray-900/95 backdrop-blur border-b border-gray-800 z-50 px-4 py-3">
-        <div className="max-w-4xl mx-auto flex justify-between items-center">
-          <div className="flex items-center gap-2.5">
-            {onGoBack ? (
+      {/* 統一ヘッダー */}
+      <AppHeader
+        rightContent={
+          <>
+            <span className="hidden md:inline-flex items-center px-3 py-1 rounded-full bg-black/30 border border-white/20 text-[11px] font-bold text-white/95 whitespace-nowrap">
+              公式利用者ガイド {APP_VERSION}
+            </span>
+            {onGoBack && (
               <button
                 type="button"
                 onClick={onGoBack}
-                className="p-2 bg-gray-800 hover:bg-gray-700 active:scale-95 rounded-xl transition-all text-gray-400 hover:text-white cursor-pointer"
+                className="px-2.5 md:px-3 py-1.5 rounded-xl bg-black/30 hover:bg-black/45 border border-white/20 text-white text-xs font-black inline-flex items-center gap-1.5 transition-all active:scale-95 cursor-pointer"
                 title="起動画面に戻る"
               >
-                <ArrowLeft size={16} className="text-rescue-500" />
+                <ArrowLeft size={15} />
+                <span className="hidden md:inline">起動画面へ戻る</span>
               </button>
-            ) : (
-              <div className="w-8 h-8 bg-rescue-500 rounded-lg flex items-center justify-center shadow-lg">
-                <Compass size={18} className="text-white" />
-              </div>
             )}
-            <div>
-              <h1 className="text-sm font-black tracking-tight text-white">Search大村市消防団</h1>
-              <p className="text-[9px] text-rescue-500 font-bold tracking-wider">公式取扱説明書</p>
-            </div>
-          </div>
-          <div className="text-[10px] text-gray-300 font-bold bg-gray-950 px-3 py-1 rounded-full border border-gray-800">
-            公式利用者ガイド {APP_VERSION}
-          </div>
-        </div>
-      </header>
+          </>
+        }
+      />
 
       {/* メインビジュアル */}
       <section className="relative bg-gradient-to-b from-gray-900 via-gray-950 to-gray-950 py-10 px-4 border-b border-gray-900">

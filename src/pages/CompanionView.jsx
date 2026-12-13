@@ -4,8 +4,6 @@ import {
   Users,
   Mail,
   LogOut,
-  Wifi,
-  WifiOff,
   Eye,
   MessageSquare,
   Radio,
@@ -16,6 +14,7 @@ import { db } from '../lib/firebase';
 import OfflineMap from '../components/OfflineMap';
 import NotificationManager from '../components/NotificationManager';
 import ReportAlertModal from '../components/ReportAlertModal';
+import AppHeader from '../components/AppHeader';
 import {
   STATUS_MAP,
   STATUS_NAME_MAP,
@@ -524,10 +523,83 @@ export default function CompanionView({ onGoBack }) {
         }}
       />
 
-      {/* ヘッダー */}
-      <header className="p-3.5 bg-gray-900 border-b border-gray-800 z-10">
-        <div className="flex justify-between items-center gap-2">
-          <div className="flex items-center gap-2.5 min-w-0">
+      {/* 統一ヘッダー */}
+      <AppHeader
+        centerContent={
+          <>
+            <button
+              type="button"
+              onClick={() => {
+                playButtonSound('ui');
+                setActiveTab('map');
+              }}
+              className={`px-3 py-1.5 rounded-lg text-xs font-black inline-flex items-center gap-1.5 transition-all cursor-pointer relative ${
+                activeTab === 'map'
+                  ? 'bg-white text-[#1e3a8a] shadow-sm'
+                  : 'text-white/85 hover:text-white hover:bg-white/10'
+              }`}
+            >
+              <MapPin size={14} />
+              地図
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                playButtonSound('ui');
+                setActiveTab('status');
+              }}
+              className={`px-3 py-1.5 rounded-lg text-xs font-black inline-flex items-center gap-1.5 transition-all cursor-pointer relative ${
+                activeTab === 'status'
+                  ? 'bg-white text-[#1e3a8a] shadow-sm'
+                  : 'text-white/85 hover:text-white hover:bg-white/10'
+              }`}
+            >
+              <Users size={14} />
+              各班の状況
+              {activeMembersList.length > 0 && (
+                <span className="px-1.5 py-0.5 rounded-full bg-emerald-600 text-white text-[10px] font-black leading-none">
+                  {activeMembersList.length}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                playButtonSound('ui');
+                setActiveTab('instructions');
+              }}
+              className={`px-3 py-1.5 rounded-lg text-xs font-black inline-flex items-center gap-1.5 transition-all cursor-pointer relative ${
+                activeTab === 'instructions'
+                  ? 'bg-white text-[#1e3a8a] shadow-sm'
+                  : 'text-white/85 hover:text-white hover:bg-white/10'
+              }`}
+            >
+              <Mail size={14} />
+              本部指示
+              {hasUnreadInstruction && (
+                <span className="w-2 h-2 rounded-full bg-red-500 animate-ping" />
+              )}
+            </button>
+          </>
+        }
+        rightContent={
+          <>
+            <span className="hidden md:inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-black bg-emerald-500/25 border border-emerald-300/40 text-emerald-100 whitespace-nowrap">
+              <Eye size={12} /> 同行者（閲覧専用）
+            </span>
+            <button
+              type="button"
+              disabled={isTogglingNotif}
+              onClick={handleToggleNotifications}
+              title={notificationsEnabled ? '通知をOFFにする' : '通知をONにする'}
+              className={`hidden md:inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-black transition-all active:scale-95 disabled:opacity-50 cursor-pointer whitespace-nowrap ${
+                notificationsEnabled
+                  ? 'bg-white text-[#1e3a8a] hover:bg-blue-50 shadow-sm'
+                  : 'bg-black/30 hover:bg-black/45 border border-white/20 text-white/85'
+              }`}
+            >
+              {notificationsEnabled ? '🔔 通知ON' : '🔕 通知OFF'}
+            </button>
             {onGoBack && (
               <button
                 type="button"
@@ -535,82 +607,69 @@ export default function CompanionView({ onGoBack }) {
                   playButtonSound('ui');
                   onGoBack();
                 }}
-                className="p-2 bg-gray-800 hover:bg-gray-700 active:scale-95 rounded-xl transition-all text-gray-400 hover:text-white shrink-0"
+                className="px-2 md:px-3 py-1.5 rounded-xl bg-black/30 hover:bg-black/45 border border-white/20 text-white text-xs font-black inline-flex items-center gap-1.5 transition-all active:scale-95 cursor-pointer"
                 title="役割選択画面に戻る"
               >
-                <LogOut size={16} className="rotate-180 text-emerald-400" />
+                <LogOut size={15} className="rotate-180" />
+                <span className="hidden md:inline">戻る</span>
               </button>
             )}
-            <div className="min-w-0">
-              <div className="flex items-center gap-2 flex-wrap">
-                <h1 className="text-base sm:text-lg font-black tracking-tighter text-rescue-500 truncate">
-                  山岳捜索サポーター
-                </h1>
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black bg-emerald-950 text-emerald-400 border border-emerald-500/40 shrink-0">
-                  <Eye size={10} /> 同行者（閲覧専用）
-                </span>
-              </div>
-              <p className="text-[9px] text-gray-400 font-mono tracking-widest uppercase">
-                Companion View - Read Only
-              </p>
+          </>
+        }
+        bottomContent={
+          <div
+            className={`bg-gray-900 border-b border-gray-800 px-3 md:px-5 py-2 space-y-2 ${
+              notificationsEnabled && notifPermission === 'default' ? '' : 'md:hidden'
+            }`}
+          >
+            {/* スマホ用ステータス行 */}
+            <div className="flex md:hidden items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-black bg-emerald-950 text-emerald-400 border border-emerald-500/40">
+                <Eye size={10} /> 同行者（閲覧専用）
+              </span>
+              <button
+                type="button"
+                disabled={isTogglingNotif}
+                onClick={handleToggleNotifications}
+                title={notificationsEnabled ? '通知をOFFにする' : '通知をONにする'}
+                className={`px-2.5 py-1 rounded-full text-[10px] font-black border transition-all active:scale-95 disabled:opacity-50 ${
+                  notificationsEnabled
+                    ? 'bg-emerald-950/70 text-emerald-300 border-emerald-500/40'
+                    : 'bg-gray-800 text-gray-400 border-gray-700'
+                }`}
+              >
+                {notificationsEnabled ? '🔔 通知ON' : '🔕 通知OFF'}
+              </button>
             </div>
-          </div>
 
-          <div className="flex items-center gap-2 shrink-0 flex-wrap justify-end">
-            <button
-              type="button"
-              disabled={isTogglingNotif}
-              onClick={handleToggleNotifications}
-              title={notificationsEnabled ? '通知をOFFにする' : '通知をONにする'}
-              className={`px-2.5 py-1 rounded-full text-[10px] font-black border transition-all active:scale-95 disabled:opacity-50 ${
-                notificationsEnabled
-                  ? 'bg-emerald-950/70 text-emerald-300 border-emerald-500/40'
-                  : 'bg-gray-800 text-gray-400 border-gray-700'
-              }`}
-            >
-              {notificationsEnabled ? '🔔 通知ON' : '🔕 通知OFF'}
-            </button>
-
-            {isOnline ? (
-              <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-black bg-blue-950 text-blue-400 border border-blue-500/30">
-                <Wifi size={10} />
-                オンライン
-              </div>
-            ) : (
-              <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-black bg-red-950 text-red-400 border border-red-500/30 animate-pulse">
-                <WifiOff size={10} />
-                圏外
+            {/* スリープ通知許可を促すバナー (通知ONかつ未許可の場合のみ表示) */}
+            {notificationsEnabled && notifPermission === 'default' && (
+              <div className="bg-yellow-950/40 border border-yellow-700/50 p-2 rounded-xl flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span className="text-base animate-bounce">🔔</span>
+                  <p className="text-[10px] text-yellow-300 font-bold leading-tight">
+                    スリープ・画面ロック中の指令通知を有効にしますか？
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    playButtonSound('ui');
+                    const res = await requestNotificationPermission();
+                    setNotifPermission(res);
+                    if (res === 'granted') {
+                      subscribeToWebPush({ role: 'companion', userId: 'companion' });
+                    }
+                  }}
+                  className="py-1 px-2.5 bg-yellow-400 hover:bg-yellow-500 active:scale-95 text-black text-[10px] font-black rounded-lg shrink-0 transition-all shadow"
+                >
+                  通知を許可する
+                </button>
               </div>
             )}
           </div>
-        </div>
-
-        {/* スリープ通知許可を促すバナー (通知ONかつ未許可の場合のみ表示) */}
-        {notificationsEnabled && notifPermission === 'default' && (
-          <div className="mt-2.5 bg-yellow-950/40 border border-yellow-700/50 p-2.5 rounded-xl flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <span className="text-base animate-bounce">🔔</span>
-              <p className="text-[10px] text-yellow-300 font-bold leading-tight">
-                スリープ・画面ロック中の指令通知を有効にしますか？
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={async () => {
-                playButtonSound('ui');
-                const res = await requestNotificationPermission();
-                setNotifPermission(res);
-                if (res === 'granted') {
-                  subscribeToWebPush({ role: 'companion', userId: 'companion' });
-                }
-              }}
-              className="py-1 px-2.5 bg-yellow-400 hover:bg-yellow-500 active:scale-95 text-black text-[10px] font-black rounded-lg shrink-0 transition-all shadow"
-            >
-              通知を許可する
-            </button>
-          </div>
-        )}
-      </header>
+        }
+      />
 
       {/* メインコンテンツ */}
       <main className="flex-1 relative overflow-hidden">
@@ -808,8 +867,8 @@ export default function CompanionView({ onGoBack }) {
         )}
       </main>
 
-      {/* フッターナビゲーション (3タブ) */}
-      <footer className="bg-gray-900 border-t border-gray-800 grid grid-cols-3 text-center z-10">
+      {/* フッターナビゲーション (3タブ・スマホ表示のみ) */}
+      <footer className="md:hidden bg-gray-900 border-t border-gray-800 grid grid-cols-3 text-center z-10">
         <button
           type="button"
           onClick={() => {

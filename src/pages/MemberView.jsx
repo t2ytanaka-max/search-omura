@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Play, MapPin, Send, Mail, CheckCircle, AlertTriangle, Moon, RefreshCw, Smartphone, LogOut, Wifi, WifiOff } from 'lucide-react';
+import { Play, MapPin, Send, Mail, CheckCircle, AlertTriangle, RefreshCw, LogOut } from 'lucide-react';
 import OfflineMap from '../components/OfflineMap';
+import AppHeader from '../components/AppHeader';
 import { collection, query, onSnapshot, doc, deleteDoc } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import NotificationManager from '../components/NotificationManager';
@@ -693,10 +694,102 @@ export default function MemberView({ onGoBack }) {
         }}
       />
 
-      {/* ヘッダー情報 */}
-      <header className="p-4 bg-gray-900 border-b border-gray-800 z-10">
-        <div className="flex justify-between items-center">
-          <div className="flex items-center gap-2.5">
+      {/* 統一ヘッダー情報 */}
+      <AppHeader
+        networkStatusOverride={networkStatus}
+        centerContent={
+          <>
+            <button
+              type="button"
+              onClick={() => {
+                playButtonSound('ui');
+                setActiveTab('report');
+              }}
+              className={`px-3 py-1.5 rounded-lg text-xs font-black inline-flex items-center gap-1.5 transition-all cursor-pointer relative ${
+                activeTab === 'report'
+                  ? 'bg-white text-[#1e3a8a] shadow-sm'
+                  : 'text-white/85 hover:text-white hover:bg-white/10'
+              }`}
+            >
+              <Play size={14} />
+              活動報告
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                playButtonSound('ui');
+                setActiveTab('map');
+              }}
+              className={`px-3 py-1.5 rounded-lg text-xs font-black inline-flex items-center gap-1.5 transition-all cursor-pointer relative ${
+                activeTab === 'map'
+                  ? 'bg-white text-[#1e3a8a] shadow-sm'
+                  : 'text-white/85 hover:text-white hover:bg-white/10'
+              }`}
+            >
+              <MapPin size={14} />
+              地図
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                playButtonSound('ui');
+                setActiveTab('messages');
+              }}
+              className={`px-3 py-1.5 rounded-lg text-xs font-black inline-flex items-center gap-1.5 transition-all cursor-pointer relative ${
+                activeTab === 'messages'
+                  ? 'bg-white text-[#1e3a8a] shadow-sm'
+                  : 'text-white/85 hover:text-white hover:bg-white/10'
+              }`}
+            >
+              <Mail size={14} />
+              指示履歴
+              {messagesList.some(m => !m.read) && (
+                <span className="w-2 h-2 rounded-full bg-red-500 animate-ping" />
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                playButtonSound('ui');
+                setActiveTab('queue');
+              }}
+              className={`px-3 py-1.5 rounded-lg text-xs font-black inline-flex items-center gap-1.5 transition-all cursor-pointer relative ${
+                activeTab === 'queue'
+                  ? 'bg-white text-[#1e3a8a] shadow-sm'
+                  : 'text-white/85 hover:text-white hover:bg-white/10'
+              }`}
+            >
+              <Send size={14} />
+              送信待ち
+              {queueCount > 0 && (
+                <span className="px-1.5 py-0.5 rounded-full bg-rescue-500 text-white text-[10px] font-black leading-none">
+                  {queueCount}
+                </span>
+              )}
+            </button>
+          </>
+        }
+        rightContent={
+          <>
+            <span className="hidden md:inline-flex items-center px-2.5 py-1 rounded-full text-[11px] font-black bg-black/30 border border-white/20 text-blue-100 whitespace-nowrap">
+              リーダー用（報告・操作）
+            </span>
+            <span className="hidden md:inline-flex items-center px-2 py-1 rounded-lg bg-black/30 border border-white/15 text-[11px] font-mono font-bold text-white/90 whitespace-nowrap">
+              ID: {userId}
+            </span>
+            <button
+              type="button"
+              disabled={isTogglingNotif}
+              onClick={handleToggleNotifications}
+              title={notificationsEnabled ? '通知をOFFにする' : '通知をONにする'}
+              className={`hidden md:inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-black transition-all active:scale-95 disabled:opacity-50 cursor-pointer whitespace-nowrap ${
+                notificationsEnabled
+                  ? 'bg-white text-[#1e3a8a] hover:bg-blue-50 shadow-sm'
+                  : 'bg-black/30 hover:bg-black/45 border border-white/20 text-white/85'
+              }`}
+            >
+              {notificationsEnabled ? '🔔 通知ON' : '🔕 通知OFF'}
+            </button>
             {onGoBack && (
               <button
                 type="button"
@@ -704,142 +797,123 @@ export default function MemberView({ onGoBack }) {
                   playButtonSound('ui');
                   onGoBack();
                 }}
-                className="p-2 bg-gray-800 hover:bg-gray-700 active:scale-95 rounded-xl transition-all text-gray-400 hover:text-white"
+                className="px-2 md:px-3 py-1.5 rounded-xl bg-black/30 hover:bg-black/45 border border-white/20 text-white text-xs font-black inline-flex items-center gap-1.5 transition-all active:scale-95 cursor-pointer"
                 title="選択画面に戻る"
               >
-                <LogOut size={16} className="rotate-180 text-rescue-500" />
+                <LogOut size={15} className="rotate-180" />
+                <span className="hidden md:inline">戻る</span>
               </button>
             )}
-            <div>
-              <div className="flex items-center gap-2 flex-wrap">
-                <h1 className="text-lg font-black tracking-tighter text-rescue-500">山岳捜索サポーター</h1>
-                <span className="px-2 py-0.5 rounded-full text-[9px] font-black bg-blue-950 text-blue-300 border border-blue-500/40">
+          </>
+        }
+        bottomContent={
+          <div className="bg-gray-900 border-b border-gray-800 px-3 md:px-5 py-2 space-y-2">
+            {/* スマホ用ステータス行 */}
+            <div className="flex md:hidden items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-blue-950 text-blue-300 border border-blue-500/40 truncate">
                   リーダー用（報告・操作）
                 </span>
+                <span className="text-[11px] font-mono font-bold px-2 py-0.5 bg-gray-800 rounded text-gray-300 shrink-0">
+                  ID: {userId}
+                </span>
               </div>
-              <p className="text-[9px] text-gray-400 font-mono tracking-widest uppercase">Search Omura Corps</p>
+              <button
+                type="button"
+                disabled={isTogglingNotif}
+                onClick={handleToggleNotifications}
+                title={notificationsEnabled ? '通知をOFFにする' : '通知をONにする'}
+                className={`px-2.5 py-1 rounded-full text-[10px] font-black border transition-all active:scale-95 disabled:opacity-50 shrink-0 ${
+                  notificationsEnabled
+                    ? 'bg-emerald-950/70 text-emerald-300 border-emerald-500/40'
+                    : 'bg-gray-800 text-gray-400 border-gray-700'
+                }`}
+              >
+                {notificationsEnabled ? '🔔 通知ON' : '🔕 通知OFF'}
+              </button>
+            </div>
+
+            {/* スリープ通知許可を促すバナー (通知ONかつ未許可の場合のみ表示) */}
+            {notificationsEnabled && notifPermission === 'default' && (
+              <div className="bg-yellow-950/40 border border-yellow-700/50 p-2 rounded-xl flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span className="text-base animate-bounce">🔔</span>
+                  <p className="text-[10px] text-yellow-300 font-bold leading-tight">
+                    スリープ・画面ロック中の指令通知を有効にしますか？
+                  </p>
+                </div>
+                <button
+                  onClick={async () => {
+                    playButtonSound('ui');
+                    const res = await requestNotificationPermission();
+                    setNotifPermission(res);
+                    if (res === 'granted') {
+                      subscribeToWebPush({ role: 'leader', userId });
+                    }
+                  }}
+                  className="py-1 px-2.5 bg-yellow-400 hover:bg-yellow-500 active:scale-95 text-black text-[10px] font-black rounded-lg shrink-0 transition-all shadow"
+                >
+                  通知を許可する
+                </button>
+              </div>
+            )}
+
+            {/* 所属記入欄 ＆ 本部への伝達事項入力欄 */}
+            <div className="flex flex-col md:flex-row md:items-center gap-2 md:gap-3">
+              {/* 団員名入力 */}
+              <div className="flex items-center gap-2 md:w-72 shrink-0">
+                <span className="text-xs text-gray-400 font-bold whitespace-nowrap">所属記入:</span>
+                <input 
+                  type="text"
+                  value={userName}
+                  onChange={(e) => setUserName(e.target.value)}
+                  placeholder="捜索班又は分団名　例：1班または15分団"
+                  className="flex-1 text-sm bg-gray-950 border border-gray-800 rounded-lg px-3 py-1 font-bold focus:outline-none focus:border-rescue-500 text-white"
+                />
+              </div>
+
+              {/* 本部への伝達事項 (残り日本語文字数表示＆送信ボタン付き) */}
+              <div className="relative flex-1 flex items-center gap-2">
+                <span className="text-xs text-gray-400 font-bold whitespace-nowrap">伝達事項:</span>
+                <div className={`flex-1 flex items-center gap-1.5 bg-gray-950 border rounded-lg pl-3 pr-2 py-1 ${isSearching ? 'border-gray-800 focus-within:border-rescue-500' : 'border-gray-900 opacity-60'}`}>
+                  <input 
+                    type="text"
+                    value={messageText}
+                    disabled={!isSearching}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      if (getByteLength(val) <= 90) {
+                        setMessageText(val);
+                      }
+                    }}
+                    placeholder={isSearching ? "伝達テキスト (任意)　例:倒木あり通行不可" : "捜索開始後に伝達事項を送信できます"}
+                    className="flex-1 text-sm bg-transparent border-none outline-none text-white font-bold disabled:cursor-not-allowed disabled:text-gray-650"
+                  />
+                  {isSearching && (
+                    <span className={`text-[9px] font-mono font-bold shrink-0 ${Math.floor((90 - getByteLength(messageText)) / 3) <= 5 ? 'text-red-500 animate-pulse' : 'text-gray-500'}`}>
+                      残り {Math.floor((90 - getByteLength(messageText)) / 3)}文字
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    disabled={!isSearching || !messageText.trim()}
+                    onClick={() => {
+                      if (!messageText.trim()) return;
+                      playButtonSound('action');
+                      // 捜索中のみ送信可能（isSearchingは常にtrue）
+                      sendPayload('ST01', true);
+                    }}
+                    className="p-1.5 bg-rescue-500 hover:bg-rescue-600 active:scale-95 text-white rounded-md transition-all shadow-md shrink-0 flex items-center justify-center cursor-pointer disabled:bg-gray-800 disabled:text-gray-600 disabled:cursor-not-allowed disabled:scale-100 disabled:shadow-none"
+                    title="伝達事項を即時送信"
+                  >
+                    <Send size={12} />
+                  </button>
+                </div>
+              </div>
             </div>
           </div>
-          
-          <div className="flex items-center gap-2 flex-wrap justify-end">
-            {/* 通知 ON / OFF トグルボタン */}
-            <button
-              type="button"
-              disabled={isTogglingNotif}
-              onClick={handleToggleNotifications}
-              title={notificationsEnabled ? '通知をOFFにする' : '通知をONにする'}
-              className={`px-2.5 py-1 rounded-full text-[10px] font-black border transition-all active:scale-95 disabled:opacity-50 ${
-                notificationsEnabled
-                  ? 'bg-emerald-950/70 text-emerald-300 border-emerald-500/40'
-                  : 'bg-gray-800 text-gray-400 border-gray-700'
-              }`}
-            >
-              {notificationsEnabled ? '🔔 通知ON' : '🔕 通知OFF'}
-            </button>
-
-            {/* 通信ステータスインジケータ (オンライン / 衛星接続中 / 圏外) */}
-            {networkStatus === 'online' && (
-              <div className="flex items-center gap-1.5 px-3 py-1 rounded-full text-[10px] font-black bg-blue-950 text-blue-400 border border-blue-500/30">
-                <Wifi size={10} />
-                オンライン
-              </div>
-            )}
-            {networkStatus === 'satellite' && (
-              <div className="flex items-center gap-1.5 px-3 py-1 rounded-full text-[10px] font-black bg-emerald-950 text-emerald-400 border border-emerald-500/30">
-                <Smartphone size={10} />
-                衛星接続中
-              </div>
-            )}
-            {networkStatus === 'offline' && (
-              <div className="flex items-center gap-1.5 px-3 py-1 rounded-full text-[10px] font-black bg-red-950 text-red-400 border border-red-500/30 animate-pulse">
-                <WifiOff size={10} />
-                圏外 (オフライン)
-              </div>
-            )}
-            
-            {/* 団員ID */}
-            <div className="text-[11px] font-mono font-bold px-2 py-1 bg-gray-800 rounded text-gray-300">
-              ID: {userId}
-            </div>
-          </div>
-        </div>
-
-        {/* スリープ通知許可を促すバナー (通知ONかつ未許可の場合のみ表示) */}
-        {notificationsEnabled && notifPermission === 'default' && (
-          <div className="mt-2.5 bg-yellow-950/40 border border-yellow-700/50 p-2.5 rounded-xl flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <span className="text-base animate-bounce">🔔</span>
-              <p className="text-[10px] text-yellow-300 font-bold leading-tight">
-                スリープ・画面ロック中の指令通知を有効にしますか？
-              </p>
-            </div>
-            <button
-              onClick={async () => {
-                playButtonSound('ui');
-                const res = await requestNotificationPermission();
-                setNotifPermission(res);
-                if (res === 'granted') {
-                  subscribeToWebPush({ role: 'leader', userId });
-                }
-              }}
-              className="py-1 px-2.5 bg-yellow-400 hover:bg-yellow-500 active:scale-95 text-black text-[10px] font-black rounded-lg shrink-0 transition-all shadow"
-            >
-              通知を許可する
-            </button>
-          </div>
-        )}
-
-        {/* 団員名入力 */}
-        <div className="mt-3 flex items-center gap-2">
-          <span className="text-xs text-gray-400 font-bold whitespace-nowrap">所属記入:</span>
-          <input 
-            type="text"
-            value={userName}
-            onChange={(e) => setUserName(e.target.value)}
-            placeholder="捜索班又は分団名　例：1班または15分団"
-            className="flex-1 text-sm bg-gray-950 border border-gray-800 rounded-lg px-3 py-1 font-bold focus:outline-none focus:border-rescue-500 text-white"
-          />
-        </div>
-
-        {/* 本部への伝達事項 (残り日本語文字数表示＆送信ボタン付き) */}
-        <div className="mt-2.5 relative flex items-center gap-2">
-          <span className="text-xs text-gray-400 font-bold whitespace-nowrap">伝達事項:</span>
-          <div className={`flex-1 flex items-center gap-1.5 bg-gray-950 border rounded-lg pl-3 pr-2 py-1 ${isSearching ? 'border-gray-800 focus-within:border-rescue-500' : 'border-gray-900 opacity-60'}`}>
-            <input 
-              type="text"
-              value={messageText}
-              disabled={!isSearching}
-              onChange={(e) => {
-                const val = e.target.value;
-                if (getByteLength(val) <= 90) {
-                  setMessageText(val);
-                }
-              }}
-              placeholder={isSearching ? "伝達テキスト (任意)　例:倒木あり通行不可" : "捜索開始後に伝達事項を送信できます"}
-              className="flex-1 text-sm bg-transparent border-none outline-none text-white font-bold disabled:cursor-not-allowed disabled:text-gray-650"
-            />
-            {isSearching && (
-              <span className={`text-[9px] font-mono font-bold shrink-0 ${Math.floor((90 - getByteLength(messageText)) / 3) <= 5 ? 'text-red-500 animate-pulse' : 'text-gray-500'}`}>
-                残り {Math.floor((90 - getByteLength(messageText)) / 3)}文字
-              </span>
-            )}
-            <button
-              type="button"
-              disabled={!isSearching || !messageText.trim()}
-              onClick={() => {
-                if (!messageText.trim()) return;
-                playButtonSound('action');
-                // 捜索中のみ送信可能（isSearchingは常にtrue）
-                sendPayload('ST01', true);
-              }}
-              className="p-1.5 bg-rescue-500 hover:bg-rescue-600 active:scale-95 text-white rounded-md transition-all shadow-md shrink-0 flex items-center justify-center cursor-pointer disabled:bg-gray-800 disabled:text-gray-600 disabled:cursor-not-allowed disabled:scale-100 disabled:shadow-none"
-              title="伝達事項を即時送信"
-            >
-              <Send size={12} />
-            </button>
-          </div>
-        </div>
-      </header>
+        }
+      />
 
       {/* メメインコンテンツエリア */}
       <main className="flex-1 relative overflow-hidden">
@@ -1031,8 +1105,8 @@ export default function MemberView({ onGoBack }) {
 
       </main>
 
-      {/* フッターナビゲーション */}
-      <footer className="bg-gray-900 border-t border-gray-800 grid grid-cols-4 text-center z-10">
+      {/* フッターナビゲーション（スマホ表示のみ） */}
+      <footer className="md:hidden bg-gray-900 border-t border-gray-800 grid grid-cols-4 text-center z-10">
         <button 
           onClick={() => {
             playButtonSound('ui');

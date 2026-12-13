@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Users, Send, LayoutDashboard, MessageSquare, RefreshCw, Radio, LogOut, Trash2, ChevronDown, ChevronUp, ChevronLeft, ChevronRight, Bell, MapPin } from 'lucide-react';
 import OfflineMap from '../components/OfflineMap';
+import AppHeader from '../components/AppHeader';
 import { collection, query, onSnapshot, orderBy, addDoc, serverTimestamp, getDocs, deleteDoc, doc } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import { sendOSNotification, requestNotificationPermission, getNotificationPermission } from '../lib/notification';
@@ -628,86 +629,144 @@ export default function AdminView({ onGoBack }) {
     }
   };
 
+  const activeMemberCount = Object.values(membersInfo).filter(
+    (m) => m.statusCode !== 'ST06' && (Date.now() - m.lastSync) <= 12 * 60 * 60 * 1000
+  ).length;
+
   return (
     <div 
       onClick={unlockAudio}
       onTouchStart={unlockAudio}
       className="flex flex-col h-[100dvh] w-full bg-gray-950 text-white overflow-hidden relative"
     >
-      
-      {/* スリープ・ロック時通知許可案内バナー */}
-      {notificationsEnabled && notifPermission === 'default' && (
-        <div className="w-full bg-yellow-500/20 border-b border-yellow-500/50 p-2 text-center text-xs font-black text-yellow-300 flex items-center justify-center gap-2 z-50 shrink-0">
-          {notifPermission === 'unsupported' ? (
-            <span>ℹ️ お使いのiPhone(iOS15以前)はiOS仕様によりスリープWeb通知非対応ですが、画面表示中の地図・全報告・着信音機能は100%ご利用いただけます。</span>
-          ) : (
-            <>
-              <span>🔔 スリープ中・画面ロック中の通知音を有効にしますか？</span>
+      {/* 統一ヘッダー */}
+      <AppHeader
+        centerContent={
+          <>
+            <button
+              type="button"
+              onClick={() => setIsSidebarCollapsed(false)}
+              className={`px-3 py-1.5 rounded-lg text-xs font-black inline-flex items-center gap-1.5 transition-all cursor-pointer ${
+                !isSidebarCollapsed
+                  ? 'bg-white text-[#1e3a8a] shadow-sm'
+                  : 'text-white/85 hover:text-white hover:bg-white/10'
+              }`}
+            >
+              <LayoutDashboard size={14} />
+              指令パネル＋地図
+              <span className="px-1.5 py-0.5 rounded-full bg-rescue-500 text-white text-[10px] font-black leading-none">
+                {activeMemberCount}班
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setIsSidebarCollapsed(true)}
+              className={`px-3 py-1.5 rounded-lg text-xs font-black inline-flex items-center gap-1.5 transition-all cursor-pointer ${
+                isSidebarCollapsed
+                  ? 'bg-white text-[#1e3a8a] shadow-sm'
+                  : 'text-white/85 hover:text-white hover:bg-white/10'
+              }`}
+            >
+              <MapPin size={14} />
+              地図全画面
+            </button>
+          </>
+        }
+        rightContent={
+          <>
+            <button
+              type="button"
+              disabled={isTogglingNotif}
+              onClick={handleToggleNotifications}
+              className={`hidden md:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-black transition-all active:scale-95 cursor-pointer disabled:opacity-50 whitespace-nowrap ${
+                notificationsEnabled
+                  ? 'bg-white text-[#1e3a8a] hover:bg-blue-50 shadow-sm'
+                  : 'bg-black/30 hover:bg-black/45 border border-white/20 text-white/85'
+              }`}
+            >
+              <span>{notificationsEnabled ? '🔔 通知ON（受信中）' : '🔕 通知OFF（停止中）'}</span>
+            </button>
+            {onGoBack && (
               <button
                 type="button"
-                onClick={async () => {
-                  const res = await requestNotificationPermission();
-                  setNotifPermission(res);
-                  if (res === 'granted') {
-                    subscribeToWebPush({ role: 'admin', userId: 'admin' });
-                  }
-                }}
-                className="px-3 py-1 bg-yellow-400 text-black rounded-lg font-black hover:bg-yellow-300 active:scale-95 transition-all shadow cursor-pointer text-xs shrink-0"
+                onClick={onGoBack}
+                className="px-2 md:px-3 py-1.5 rounded-xl bg-black/30 hover:bg-black/45 border border-white/20 text-white text-xs font-black inline-flex items-center gap-1.5 transition-all active:scale-95 cursor-pointer"
+                title="選択画面に戻る"
               >
-                通知を許可する
+                <LogOut size={15} className="rotate-180" />
+                <span className="hidden md:inline">起動画面へ</span>
               </button>
-            </>
-          )}
-        </div>
-      )}
-      
-      {/* モバイル用タブヘッダー (PCでは非表示) */}
-      <div className="md:hidden flex items-center bg-gray-900 border-b border-gray-800 z-30 px-2 w-full shrink-0">
-        {onGoBack && (
-          <button
-            type="button"
-            onClick={onGoBack}
-            className="p-3 bg-gray-800 hover:bg-gray-700 active:scale-95 rounded-xl text-gray-400 mr-1"
-            title="選択画面に戻る"
-          >
-            <LogOut size={16} className="rotate-180 text-rescue-500" />
-          </button>
-        )}
-        <button
-          type="button"
-          onClick={() => setActiveTab('map')}
-          className={`flex-1 py-4 text-sm font-black tracking-wider transition-all border-b-2 ${activeTab === 'map' ? 'text-rescue-500 border-rescue-500 bg-gray-950' : 'text-gray-300 border-transparent'}`}
-        >
-          地図モニター
-        </button>
-        <button
-          type="button"
-          onClick={() => setActiveTab('control')}
-          className={`flex-1 py-4 text-sm font-black tracking-wider transition-all border-b-2 ${activeTab === 'control' ? 'text-rescue-500 border-rescue-500 bg-gray-950' : 'text-gray-300 border-transparent'}`}
-        >
-          団員・指示 ({Object.values(membersInfo).filter(m => m.statusCode !== 'ST06' && (Date.now() - m.lastSync) <= 12 * 60 * 60 * 1000).length}名)
-        </button>
-        <button
-          type="button"
-          onClick={() => setActiveTab('logs')}
-          className={`flex-1 py-4 text-sm font-black tracking-wider transition-all border-b-2 ${activeTab === 'logs' ? 'text-rescue-500 border-rescue-500 bg-gray-950' : 'text-gray-300 border-transparent'}`}
-        >
-          受信履歴
-        </button>
-        <button
-          type="button"
-          disabled={isTogglingNotif}
-          onClick={handleToggleNotifications}
-          title={notificationsEnabled ? '通知をOFFにする' : '通知をONにする'}
-          className={`ml-1 px-2.5 py-2 rounded-xl text-xs font-black border transition-all active:scale-95 shrink-0 disabled:opacity-50 ${
-            notificationsEnabled
-              ? 'bg-emerald-950/70 text-emerald-300 border-emerald-500/50'
-              : 'bg-gray-800 text-gray-400 border-gray-700'
-          }`}
-        >
-          {notificationsEnabled ? '🔔 ON' : '🔕 OFF'}
-        </button>
-      </div>
+            )}
+          </>
+        }
+        bottomContent={
+          <>
+            {/* スリープ・ロック時通知許可案内バナー */}
+            {notificationsEnabled && notifPermission === 'default' && (
+              <div className="w-full bg-yellow-950/95 border-b border-yellow-500/50 p-2 text-center text-xs font-black text-yellow-300 flex items-center justify-center gap-2">
+                {notifPermission === 'unsupported' ? (
+                  <span>ℹ️ お使いのiPhone(iOS15以前)はiOS仕様によりスリープWeb通知非対応ですが、画面表示中の地図・全報告・着信音機能は100%ご利用いただけます。</span>
+                ) : (
+                  <>
+                    <span>🔔 スリープ中・画面ロック中の通知音を有効にしますか？</span>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const res = await requestNotificationPermission();
+                        setNotifPermission(res);
+                        if (res === 'granted') {
+                          subscribeToWebPush({ role: 'admin', userId: 'admin' });
+                        }
+                      }}
+                      className="px-3 py-1 bg-yellow-400 text-black rounded-lg font-black hover:bg-yellow-300 active:scale-95 transition-all shadow cursor-pointer text-xs shrink-0"
+                    >
+                      通知を許可する
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
+
+            {/* モバイル用タブヘッダー (PCでは非表示) */}
+            <div className="md:hidden flex items-center bg-gray-900 border-b border-gray-800 px-2 w-full">
+              <button
+                type="button"
+                onClick={() => setActiveTab('map')}
+                className={`flex-1 py-3.5 text-sm font-black tracking-wider transition-all border-b-2 ${activeTab === 'map' ? 'text-rescue-500 border-rescue-500 bg-gray-950' : 'text-gray-300 border-transparent'}`}
+              >
+                地図モニター
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('control')}
+                className={`flex-1 py-3.5 text-sm font-black tracking-wider transition-all border-b-2 ${activeTab === 'control' ? 'text-rescue-500 border-rescue-500 bg-gray-950' : 'text-gray-300 border-transparent'}`}
+              >
+                団員・指示 ({activeMemberCount}名)
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('logs')}
+                className={`flex-1 py-3.5 text-sm font-black tracking-wider transition-all border-b-2 ${activeTab === 'logs' ? 'text-rescue-500 border-rescue-500 bg-gray-950' : 'text-gray-300 border-transparent'}`}
+              >
+                受信履歴
+              </button>
+              <button
+                type="button"
+                disabled={isTogglingNotif}
+                onClick={handleToggleNotifications}
+                title={notificationsEnabled ? '通知をOFFにする' : '通知をONにする'}
+                className={`ml-1 px-2.5 py-2 rounded-xl text-xs font-black border transition-all active:scale-95 shrink-0 disabled:opacity-50 ${
+                  notificationsEnabled
+                    ? 'bg-emerald-950/70 text-emerald-300 border-emerald-500/50'
+                    : 'bg-gray-800 text-gray-400 border-gray-700'
+                }`}
+              >
+                {notificationsEnabled ? '🔔 ON' : '🔕 OFF'}
+              </button>
+            </div>
+          </>
+        }
+      />
 
       {/* メイン分割コンテナ (PCは横並び・リサイズ可能、モバイルはタブ切替) */}
       <div className="flex-1 flex flex-col md:flex-row min-h-0 w-full relative overflow-hidden">
@@ -717,41 +776,15 @@ export default function AdminView({ onGoBack }) {
         style={isDesktop && !isSidebarCollapsed ? { width: `${sidebarWidth}px` } : undefined}
         className={`${activeTab === 'control' ? 'flex' : 'hidden'} ${isSidebarCollapsed ? 'md:hidden' : 'md:flex'} flex-1 md:flex-none w-full bg-gray-900 border-r border-gray-800 flex-col z-20 shadow-2xl md:h-full overflow-hidden shrink-0`}
       >
-        {/* ヘッダー */}
-        <div className="hidden md:block p-6 border-b border-gray-800">
-          <div className="flex justify-between items-center w-full">
-            <div className="flex items-center gap-3">
-              <div className="w-10 h-10 bg-rescue-500 rounded-xl flex items-center justify-center shadow-lg shadow-rescue-500/20">
-                <LayoutDashboard size={20} className="text-white" />
-              </div>
-              <div>
-                <h1 className="text-xl font-black tracking-tighter text-white">本部指令システム</h1>
-                <p className="text-xs text-rescue-500 font-mono tracking-widest uppercase font-bold">Search Control Center</p>
-              </div>
-            </div>
-            {onGoBack && (
-              <button
-                type="button"
-                onClick={onGoBack}
-                className="p-2.5 bg-gray-800 hover:bg-gray-700 active:scale-95 rounded-xl transition-all text-gray-400 hover:text-white"
-                title="選択画面に戻る"
-              >
-                <LogOut size={16} className="rotate-180 text-rescue-500" />
-              </button>
-            )}
+        {/* コンパクトなサイドバー見出し */}
+        <div className="hidden md:flex items-center gap-2.5 px-4 py-3 border-b border-gray-800 shrink-0">
+          <div className="w-8 h-8 bg-rescue-500 rounded-lg flex items-center justify-center shadow-md shadow-rescue-500/20 shrink-0">
+            <LayoutDashboard size={16} className="text-white" />
           </div>
-          <button
-            type="button"
-            disabled={isTogglingNotif}
-            onClick={handleToggleNotifications}
-            className={`mt-4 w-full py-2 px-3 rounded-xl text-xs font-black border flex items-center justify-center gap-1.5 transition-all active:scale-95 cursor-pointer disabled:opacity-50 ${
-              notificationsEnabled
-                ? 'bg-emerald-950/70 hover:bg-emerald-900/70 text-emerald-300 border-emerald-500/50'
-                : 'bg-gray-800 hover:bg-gray-700 text-gray-400 border-gray-700'
-            }`}
-          >
-            <span>{notificationsEnabled ? '🔔 通知 ON（受信中）' : '🔕 通知 OFF（停止中）'}</span>
-          </button>
+          <div>
+            <h2 className="text-sm font-black tracking-tight text-white">本部指令パネル</h2>
+            <p className="text-[10px] text-rescue-400 font-mono tracking-wider uppercase font-bold">Search Control Center</p>
+          </div>
         </div>
 
         {/* 団員一覧ステータス */}
