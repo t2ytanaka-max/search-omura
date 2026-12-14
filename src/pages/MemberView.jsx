@@ -9,6 +9,7 @@ import ReportAlertModal from '../components/ReportAlertModal';
 import { useSyncQueue } from '../hooks/useSyncQueue';
 import { addToQueue, getQueue, clearMessages } from '../lib/db';
 import { STATUS_NAME_MAP, unlockAudio, playButtonSound, playReportAlertSound, triggerReportVibration } from '../lib/audio';
+import { loadCachedJson, saveCachedJson, pruneExpiredMarkers, pruneExpiredTracks } from '../lib/offlineCache';
 import {
   subscribeToWebPush,
   getNotificationsEnabled,
@@ -17,6 +18,9 @@ import {
 } from '../lib/pushSubscription';
 
 import { requestNotificationPermission, getNotificationPermission, sendOSNotification, warmupServiceWorker } from '../lib/notification';
+
+const MEMBER_TRACKS_CACHE_KEY = 'search_member_tracks_cache';
+const MEMBER_MARKERS_CACHE_KEY = 'search_member_markers_cache';
 
 const REPORT_TEMPLATES = [
   { code: 'ST01', text: '捜索開始', color: 'bg-blue-600 active:bg-blue-700' },
@@ -57,13 +61,11 @@ export default function MemberView({ onGoBack }) {
   const [messageText, setMessageText] = useState('');
   const [isRetrying, setIsRetrying] = useState(false);
   const [myReports, setMyReports] = useState(() => {
-    const saved = localStorage.getItem('search_my_reports');
-    return saved ? JSON.parse(saved) : [];
+    return pruneExpiredMarkers(loadCachedJson('search_my_reports', []));
   });
 
   const [myPath, setMyPath] = useState(() => {
-    const saved = localStorage.getItem('search_my_path');
-    return saved ? JSON.parse(saved) : [];
+    return loadCachedJson('search_my_path', []);
   });
 
   useEffect(() => {
@@ -78,8 +80,13 @@ export default function MemberView({ onGoBack }) {
     }
   }, [userId]);
 
-  const [memberTracks, setMemberTracks] = useState([]); // 他の班の軌跡データ (ST01〜ST04, ST06)
-  const [sharedDangerMarkers, setSharedDangerMarkers] = useState([]); // 他の班からも共有された危険箇所ピン (ST05)
+  const [memberTracks, setMemberTracks] = useState(() =>
+    pruneExpiredTracks(loadCachedJson(MEMBER_TRACKS_CACHE_KEY, []))
+  ); // 他の班の軌跡データ (ST01〜ST04, ST06)
+  const [sharedDangerMarkers, setSharedDangerMarkers] = useState(() =>
+    pruneExpiredMarkers(loadCachedJson(MEMBER_MARKERS_CACHE_KEY, []))
+  ); // 他の班からも共有された危険箇所ピン (ST05)
+  const [hasServerSynced, setHasServerSynced] = useState(false); // サーバーと実同期完了したかのフラグ
   const [activeReportAlert, setActiveReportAlert] = useState(null); // 他班からの報告ポップアップ
   const [mapCenterTarget, setMapCenterTarget] = useState(null); // 地図移動ターゲット座標
   const monitorStartTimeRef = useRef(Date.now());
@@ -125,6 +132,20 @@ export default function MemberView({ onGoBack }) {
   useEffect(() => {
     const q = query(collection(db, 'search_logs'));
     const unsubscribe = onSnapshot(q, (snapshot) => {
+      const isFromCache = Boolean(snapshot.metadata?.fromCache);
+
+      // オフライン時の空キャッシュで端末保存済みの軌跡・ピンが上書き消去されるのを防止
+      if (isFromCache && snapshot.empty) {
+        return;
+      }
+
+      // 初回読み込み時に既存ドキュメントIDを記録し、キャッシュ→サーバー更新の2段階発火での誤鳴動を防止
+      if (!isLoadedLogsRef.current) {
+        snapshot.docs.forEach((docSnap) => {
+          notifiedLogIdsRef.current.add(docSnap.id);
+        });
+      }
+
       // 他班（他端末）からの新着報告・メッセージがあれば警報音・通知・ポップアップを発動 (通知ON時のみ)
       if (isLoadedLogsRef.current && notificationsEnabledRef.current) {
         snapshot.docChanges().forEach((change) => {
@@ -325,6 +346,11 @@ export default function MemberView({ onGoBack }) {
 
       setSharedDangerMarkers(dangerMarkers);
       setMemberTracks(activeTracks);
+      saveCachedJson(MEMBER_MARKERS_CACHE_KEY, dangerMarkers);
+      saveCachedJson(MEMBER_TRACKS_CACHE_KEY, activeTracks);
+      if (!isFromCache) {
+        setHasServerSynced(true);
+      }
       isLoadedLogsRef.current = true;
     });
 
@@ -563,9 +589,17 @@ export default function MemberView({ onGoBack }) {
       await updateQueueCount();
       showToast("送信キューに保存しました");
 
+      const uniqueId = `doc-${userId}-${reportTime}`;
       if (['ST02', 'ST03', 'ST04', 'ST05', 'ST06'].includes(statusCode)) {
-        const uniqueId = `doc-${userId}-${reportTime}`;
         setMyReports(prev => [...prev, { id: uniqueId, userId, lat: parseFloat(lat), lng: parseFloat(lng), statusCode, userName, timestamp: reportTime }]);
+      } else if (statusCode === 'ST01') {
+        // 捜索開始・現在地報告もローカル足跡に保存し、オフライン再起動後も確実に復元できるようにする
+        setMyPath(prev => {
+          const filtered = prev.filter(p => p.timestamp && (reportTime - p.timestamp) <= TRACK_RETENTION_MS);
+          const updated = [...filtered, { id: uniqueId, lat: parseFloat(lat), lng: parseFloat(lng), timestamp: reportTime }];
+          localStorage.setItem('search_my_path', JSON.stringify(updated));
+          return updated;
+        });
       }
 
       if (includeMessage) {
@@ -594,8 +628,9 @@ export default function MemberView({ onGoBack }) {
     );
   };
 
-  // プロットマーカーの削除処理 (Firestoreから削除して本部および全団員端末とリアルタイム同期)
+  // プロットマーカーの削除処理 (ローカル即時反映＋Firestore削除で本部および全団員端末と同期)
   const handleDeleteMyReport = async (markerId) => {
+    setMyReports(prev => prev.filter(r => r.id !== markerId));
     try {
       await deleteDoc(doc(db, 'search_logs', markerId));
     } catch (e) {
@@ -958,14 +993,22 @@ export default function MemberView({ onGoBack }) {
 
         {/* タブ2: オフライン地図 */}
         {activeTab === 'map' && (() => {
-          // 同期済み72時間足跡ドットに、オフライン未送信分の自分のローカル足跡点があれば追加合成
+          // 同期済み72時間足跡ドットに、自分のローカル足跡点（捜索開始点・10分おき点）を統合してオフライン再起動時も欠損を防ぐ
           const nowMs = Date.now();
           const mergedMemberTracks = memberTracks.map(t => ({
             ...t,
             points: [...(t.points || [])]
           }));
-          if (queueCount > 0 && myPath.length > 0) {
-            const validLocalPath = myPath.filter(p => p.timestamp && (nowMs - p.timestamp) <= TRACK_RETENTION_MS);
+          if (myPath.length > 0) {
+            const serverMyTrack = mergedMemberTracks.find(t => t.userId === userId);
+            const validLocalPath = myPath.filter(p => {
+              if (!p.timestamp || (nowMs - p.timestamp) > TRACK_RETENTION_MS) return false;
+              // サーバー実同期済みかつ送信キュー空で、15秒以上前の点なのにサーバー側に自分の足跡が無い場合は本部一括削除済みとみなす
+              if (hasServerSynced && queueCount === 0 && !serverMyTrack && (nowMs - p.timestamp) > 15000) {
+                return false;
+              }
+              return true;
+            });
             if (validLocalPath.length > 0) {
               const myTrackIndex = mergedMemberTracks.findIndex(t => t.userId === userId);
               if (myTrackIndex > -1) {
@@ -990,12 +1033,19 @@ export default function MemberView({ onGoBack }) {
           // 本部で削除されたピンを判定するため、Firestore上のアクティブドキュメントIDセットを作成
           const firestoreIds = new Set(sharedDangerMarkers.map(s => s.id));
 
-          // 自分が送信したローカルピンのうち、72時間経過または本部で削除されたドキュメントは自動除外
+          // 自分が送信したローカルピンのうち、72時間経過（危険箇所除く）を除外。
+          // 本部削除済み判定は「サーバー実同期完了・送信キュー空・作成から15秒超」の場合のみ実行し、オフライン／衛星再起動時の誤消去を防止する
           const validMyReports = myReports.filter(r => {
             if (r.statusCode !== 'ST05' && r.timestamp && (nowMs - r.timestamp) > 72 * 60 * 60 * 1000) {
               return false;
             }
-            if (r.id && r.id.startsWith('doc-')) {
+            if (
+              hasServerSynced &&
+              queueCount === 0 &&
+              r.id &&
+              r.id.startsWith('doc-') &&
+              (!r.timestamp || (nowMs - r.timestamp) > 15000)
+            ) {
               return firestoreIds.has(r.id);
             }
             return true;

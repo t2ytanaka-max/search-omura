@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { Users, Send, LayoutDashboard, MessageSquare, RefreshCw, Radio, LogOut, Trash2, ChevronDown, ChevronUp, ChevronLeft, ChevronRight, Bell, MapPin } from 'lucide-react';
 import OfflineMap from '../components/OfflineMap';
 import AppHeader from '../components/AppHeader';
+import { loadCachedJson, saveCachedJson, pruneExpiredMarkers, pruneExpiredTracks } from '../lib/offlineCache';
 import { collection, query, onSnapshot, orderBy, addDoc, serverTimestamp, getDocs, deleteDoc, doc } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import { sendOSNotification, requestNotificationPermission, getNotificationPermission } from '../lib/notification';
@@ -31,10 +32,19 @@ const STATUS_NAME_MAP = {
   'ST06': '捜索終了'
 };
 
+const ADMIN_LOGS_CACHE_KEY = 'admin_logs_cache';
+const ADMIN_TRACKS_CACHE_KEY = 'admin_member_tracks_cache';
+const ADMIN_MEMBERS_CACHE_KEY = 'admin_members_info_cache';
+const ADMIN_MARKERS_CACHE_KEY = 'admin_report_markers_cache';
+
 export default function AdminView({ onGoBack }) {
-  const [logs, setLogs] = useState([]);
-  const [memberTracks, setMemberTracks] = useState([]);
-  const [membersInfo, setMembersInfo] = useState({});
+  const [logs, setLogs] = useState(() => loadCachedJson(ADMIN_LOGS_CACHE_KEY, []));
+  const [memberTracks, setMemberTracks] = useState(() =>
+    pruneExpiredTracks(loadCachedJson(ADMIN_TRACKS_CACHE_KEY, []))
+  );
+  const [membersInfo, setMembersInfo] = useState(() =>
+    loadCachedJson(ADMIN_MEMBERS_CACHE_KEY, {})
+  );
   const [instructionText, setInstructionText] = useState('');
   const [targetMember, setTargetMember] = useState('all'); // 'all' or userId
   const [statusMessage, setStatusMessage] = useState('');
@@ -43,7 +53,9 @@ export default function AdminView({ onGoBack }) {
   const [activeMessageAlert, setActiveMessageAlert] = useState(null); // 新着メッセージポップアップ
   const [mapCenterTarget, setMapCenterTarget] = useState(null); // 地図移動ターゲット座標
   const [isLogsMinimized, setIsLogsMinimized] = useState(false); // 受信生ログ履歴の最小化状態
-  const [reportMarkers, setReportMarkers] = useState([]); // 報告されたマーカー(要救助者発見、危険箇所など)
+  const [reportMarkers, setReportMarkers] = useState(() =>
+    pruneExpiredMarkers(loadCachedJson(ADMIN_MARKERS_CACHE_KEY, []))
+  ); // 報告されたマーカー(要救助者発見、危険箇所など)
   const [notifPermission, setNotifPermission] = useState(() => getNotificationPermission());
   const [notificationsEnabled, setNotificationsEnabledState] = useState(() => getNotificationsEnabled());
   const [isTogglingNotif, setIsTogglingNotif] = useState(false);
@@ -63,6 +75,7 @@ export default function AdminView({ onGoBack }) {
 
   const monitorStartTime = useRef(Date.now());
   const isLoadedRef = useRef(false);
+  const notifiedLogIdsRef = useRef(new Set());
 
   const pendingMessageAlertRef = useRef(null);
   const notificationsEnabledRef = useRef(notificationsEnabled);
@@ -290,6 +303,20 @@ export default function AdminView({ onGoBack }) {
   useEffect(() => {
     const q = query(collection(db, 'search_logs'), orderBy('timestamp', 'asc'));
     const unsubscribe = onSnapshot(q, (snapshot) => {
+      const isFromCache = Boolean(snapshot.metadata?.fromCache);
+
+      // オフライン起動時の空キャッシュで端末保存済みの地図データ・受信履歴が消えるのを防止
+      if (isFromCache && snapshot.empty) {
+        return;
+      }
+
+      // 初回読み込み時に既存IDを記録し、キャッシュ→サーバー更新の2段階発火での誤鳴動を防止
+      if (!isLoadedRef.current) {
+        snapshot.docs.forEach((docSnap) => {
+          notifiedLogIdsRef.current.add(docSnap.id);
+        });
+      }
+
       const parsedLogs = [];
       const tracksMap = {};
       const latestMembers = {};
@@ -298,6 +325,8 @@ export default function AdminView({ onGoBack }) {
       if (isLoadedRef.current && notificationsEnabledRef.current) {
         snapshot.docChanges().forEach((change) => {
           if (change.type === 'added') {
+            const docId = change.doc.id;
+            if (notifiedLogIdsRef.current.has(docId)) return;
             const data = change.doc.data();
             if (!data.payload) return;
             const parts = data.payload.split(',');
@@ -307,6 +336,7 @@ export default function AdminView({ onGoBack }) {
               // 10分おきの自動足跡ポイント (ST00) は警報音・通知・ポップアップを出さず静かに地図へ点だけ追加する
               if (stCode === 'ST00') return;
               if (ts && ts > monitorStartTime.current) {
+                notifiedLogIdsRef.current.add(docId);
                 const uId = parts[0] || '';
                 const uName = parts[1] || '団員';
                 const latNum = parseFloat(parts[3]);
@@ -440,7 +470,8 @@ export default function AdminView({ onGoBack }) {
       });
 
       // 受信履歴欄には手動報告のみ表示し、10分おきの足跡ポイント(ST00)で履歴が埋まらないようにする
-      setLogs([...parsedLogs].filter(l => l.statusCode !== 'ST00').reverse());
+      const nextLogs = [...parsedLogs].filter(l => l.statusCode !== 'ST00').reverse();
+      setLogs(nextLogs);
 
       // 現在アクティブな団員（捜索終了 ST06 しておらず、かつ12時間以内に通信同期がある）を判定
       const activeUserIds = new Set(
@@ -501,6 +532,12 @@ export default function AdminView({ onGoBack }) {
       setReportMarkers(uniqueMarkers);
       setMemberTracks(activeTracks);
       setMembersInfo(latestMembers);
+
+      // オフライン／衛星再起動時に即復元できるよう端末内へキャッシュ保存
+      saveCachedJson(ADMIN_LOGS_CACHE_KEY, nextLogs.slice(0, 200));
+      saveCachedJson(ADMIN_MARKERS_CACHE_KEY, uniqueMarkers);
+      saveCachedJson(ADMIN_TRACKS_CACHE_KEY, activeTracks);
+      saveCachedJson(ADMIN_MEMBERS_CACHE_KEY, latestMembers);
       
       // 初回の全読み込み完了を記録
       isLoadedRef.current = true;

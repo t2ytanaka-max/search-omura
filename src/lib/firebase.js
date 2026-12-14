@@ -1,5 +1,10 @@
 import { initializeApp } from "firebase/app";
-import { getFirestore } from "firebase/firestore";
+import {
+  initializeFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
+  getFirestore
+} from "firebase/firestore";
 import { getAuth } from "firebase/auth";
 
 const firebaseConfig = {
@@ -15,5 +20,18 @@ const firebaseConfig = {
 const app = initializeApp(firebaseConfig);
 console.log("APP_START: Mountain Search Firebase Initialized");
 
-export const db = getFirestore(app);
+let dbInstance;
+try {
+  // オフライン・衛星接続環境でも直近データを保持できるよう IndexedDB 永続キャッシュを有効化
+  dbInstance = initializeFirestore(app, {
+    localCache: persistentLocalCache({
+      tabManager: persistentMultipleTabManager()
+    })
+  });
+} catch (e) {
+  console.warn("Firestore永続キャッシュの初期化にフォールバックします:", e);
+  dbInstance = getFirestore(app);
+}
+
+export const db = dbInstance;
 export const auth = getAuth(app);

@@ -15,6 +15,7 @@ import OfflineMap from '../components/OfflineMap';
 import NotificationManager from '../components/NotificationManager';
 import ReportAlertModal from '../components/ReportAlertModal';
 import AppHeader from '../components/AppHeader';
+import { loadCachedJson, saveCachedJson, pruneExpiredMarkers, pruneExpiredTracks } from '../lib/offlineCache';
 import {
   STATUS_MAP,
   STATUS_NAME_MAP,
@@ -37,16 +38,31 @@ import {
 } from '../lib/pushSubscription';
 
 const READ_STORAGE_KEY = 'companion_read_instruction_ids';
+const COMPANION_TRACKS_CACHE_KEY = 'companion_member_tracks_cache';
+const COMPANION_MARKERS_CACHE_KEY = 'companion_report_markers_cache';
+const COMPANION_MEMBERS_CACHE_KEY = 'companion_members_info_cache';
+const COMPANION_LOGS_CACHE_KEY = 'companion_recent_logs_cache';
+const COMPANION_INST_CACHE_KEY = 'companion_instructions_cache';
 
 // 捜索班同行者用の閲覧専用画面（送信・削除機能を持たない安全な状況確認画面）
 export default function CompanionView({ onGoBack }) {
   const [activeTab, setActiveTab] = useState('map'); // 'map' | 'status' | 'instructions'
   const [currentPosition, setCurrentPosition] = useState(null);
-  const [memberTracks, setMemberTracks] = useState([]);
-  const [reportMarkers, setReportMarkers] = useState([]);
-  const [membersInfo, setMembersInfo] = useState({});
-  const [recentLogs, setRecentLogs] = useState([]);
-  const [instructionsList, setInstructionsList] = useState([]);
+  const [memberTracks, setMemberTracks] = useState(() =>
+    pruneExpiredTracks(loadCachedJson(COMPANION_TRACKS_CACHE_KEY, []))
+  );
+  const [reportMarkers, setReportMarkers] = useState(() =>
+    pruneExpiredMarkers(loadCachedJson(COMPANION_MARKERS_CACHE_KEY, []))
+  );
+  const [membersInfo, setMembersInfo] = useState(() =>
+    loadCachedJson(COMPANION_MEMBERS_CACHE_KEY, {})
+  );
+  const [recentLogs, setRecentLogs] = useState(() =>
+    loadCachedJson(COMPANION_LOGS_CACHE_KEY, [])
+  );
+  const [instructionsList, setInstructionsList] = useState(() =>
+    loadCachedJson(COMPANION_INST_CACHE_KEY, [])
+  );
   const [readInstructionIds, setReadInstructionIds] = useState(() => {
     try {
       const saved = localStorage.getItem(READ_STORAGE_KEY);
@@ -196,6 +212,20 @@ export default function CompanionView({ onGoBack }) {
   useEffect(() => {
     const q = query(collection(db, 'search_logs'), orderBy('timestamp', 'asc'));
     const unsubscribe = onSnapshot(q, (snapshot) => {
+      const isFromCache = Boolean(snapshot.metadata?.fromCache);
+
+      // オフライン起動時の空キャッシュで端末保存済みの地図データ・状況が消えるのを防止
+      if (isFromCache && snapshot.empty) {
+        return;
+      }
+
+      // 初回読み込み時に既存IDを記録し、キャッシュ→サーバー更新の2段階発火での重複通知を防止
+      if (!isLoadedLogsRef.current) {
+        snapshot.docs.forEach((docSnap) => {
+          notifiedLogIdsRef.current.add(docSnap.id);
+        });
+      }
+
       // 新着報告を検知して全班・自班にかかわらず警報音・通知・ポップアップを発動 (通知ON時のみ)
       if (isLoadedLogsRef.current && notificationsEnabledRef.current) {
         snapshot.docChanges().forEach((change) => {
@@ -387,10 +417,17 @@ export default function CompanionView({ onGoBack }) {
         }
       });
 
-      setRecentLogs([...parsedLogs].filter((l) => l.statusCode !== 'ST00').reverse().slice(0, 30));
+      const nextRecentLogs = [...parsedLogs].filter((l) => l.statusCode !== 'ST00').reverse().slice(0, 30);
+      setRecentLogs(nextRecentLogs);
       setReportMarkers(uniqueMarkers);
       setMemberTracks(activeTracks);
       setMembersInfo(latestMembers);
+
+      // オフライン／衛星再起動時に即復元できるよう端末内へキャッシュ保存
+      saveCachedJson(COMPANION_LOGS_CACHE_KEY, nextRecentLogs);
+      saveCachedJson(COMPANION_MARKERS_CACHE_KEY, uniqueMarkers);
+      saveCachedJson(COMPANION_TRACKS_CACHE_KEY, activeTracks);
+      saveCachedJson(COMPANION_MEMBERS_CACHE_KEY, latestMembers);
 
       isLoadedLogsRef.current = true;
     });
@@ -407,10 +444,22 @@ export default function CompanionView({ onGoBack }) {
     );
 
     const unsubscribe = onSnapshot(q, (snapshot) => {
+      const isFromCache = Boolean(snapshot.metadata?.fromCache);
+
       if (snapshot.empty) {
-        setInstructionsList([]);
+        // サーバーと実同期して空だった場合のみクリア（オフライン空キャッシュでは消さない）
+        if (!isFromCache) {
+          setInstructionsList([]);
+          saveCachedJson(COMPANION_INST_CACHE_KEY, []);
+        }
         isLoadedInstRef.current = true;
         return;
+      }
+
+      if (!isLoadedInstRef.current) {
+        snapshot.docs.forEach((docSnap) => {
+          notifiedInstIdsRef.current.add(docSnap.id);
+        });
       }
 
       const allInsts = [];
@@ -458,6 +507,7 @@ export default function CompanionView({ onGoBack }) {
       }
 
       setInstructionsList(allInsts);
+      saveCachedJson(COMPANION_INST_CACHE_KEY, allInsts);
       isLoadedInstRef.current = true;
     });
 
@@ -466,7 +516,11 @@ export default function CompanionView({ onGoBack }) {
       if (docSnap.exists()) {
         const data = docSnap.data();
         if (data.clearedAt) {
-          setInstructionsList((prev) => prev.filter((m) => m.timestamp > data.clearedAt));
+          setInstructionsList((prev) => {
+            const next = prev.filter((m) => m.timestamp > data.clearedAt);
+            saveCachedJson(COMPANION_INST_CACHE_KEY, next);
+            return next;
+          });
         }
       }
     }, (err) => console.warn("Companion control listener error:", err));

@@ -264,10 +264,12 @@ export const useSyncQueue = (userId, onNewInstruction) => {
       // 2回目以降の通信のためにフラグを更新
       isFirstLoadRef.current = false;
 
-      // 本部で指示が一括削除された場合 (Firestore上の指示ドキュメントが0になった場合)
+      // 本部で指示が一括削除された場合 (サーバー確定の空スナップショット時のみ全クリア)
       if (snapshot.empty) {
-        await clearMessages();
-        setMessagesList([]); // 団員スマホの画面表示を即座に空クリア
+        if (!snapshot.metadata?.fromCache) {
+          await clearMessages();
+          setMessagesList([]); // 団員スマホの画面表示を即座に空クリア
+        }
         return;
       }
 
