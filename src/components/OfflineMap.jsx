@@ -93,6 +93,7 @@ const getMemberShape = (userIdOrName) => {
 };
 
 const MARKER_STYLE_MAP = {
+  'ST01': { text: '捜索開始', shortText: '開始', fill: '#2563EB', stroke: '#FFFFFF', textColor: '#FFFFFF', pulse: false },
   'ST02': { text: '異状なし', shortText: '無事', fill: '#059669', stroke: '#FFFFFF', textColor: '#FFFFFF', pulse: false },
   'ST03': { text: '要救助者発見', shortText: '発見', fill: '#FACC15', stroke: '#111827', textColor: '#111827', pulse: false },
   'ST04': { text: '救助要請', shortText: '要請', fill: '#DC2626', stroke: '#FFFFFF', textColor: '#FFFFFF', pulse: true },

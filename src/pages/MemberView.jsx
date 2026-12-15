@@ -262,13 +262,14 @@ export default function MemberView({ onGoBack }) {
         if (!data.payload) return;
         const parts = data.payload.split(',');
         if (parts.length < 5) return;
-        const [uId, uName, statusCode, latStr, lngStr, tsStr, messageText] = parts;
+        const [uId, uName, statusCode, latStr, lngStr, tsStr, messageText, markerKindRaw] = parts;
         
         const lat = parseFloat(latStr);
         const lng = parseFloat(lngStr);
         const serverTs = data.timestamp ? data.timestamp.toDate().getTime() : Date.now();
         const timestamp = parseInt(tsStr) || serverTs;
         const message = messageText || '';
+        const markerKind = markerKindRaw || '';
 
         const clearSig = lastLogsClearRef.current;
         if (clearSig?.clearedAt && timestamp <= clearSig.clearedAt) {
@@ -285,7 +286,8 @@ export default function MemberView({ onGoBack }) {
           lat,
           lng,
           timestamp,
-          message
+          message,
+          markerKind
         };
         parsedLogs.push(logEntry);
       });
@@ -293,11 +295,12 @@ export default function MemberView({ onGoBack }) {
       // タイムスタンプで昇順にソート (時系列順)
       parsedLogs.sort((a, b) => a.timestamp - b.timestamp);
 
-      // 各ユーザーの現在セッション開始時刻を算出 (ST05は除外、ST06でリセット、途中の現在地報告ST01では上書きしない)
+      // 各ユーザーの現在セッション開始時刻と初回「開始」ピンを算出
       const SESSION_GAP_MS = 12 * 60 * 60 * 1000;
       const MARKER_RETENTION_MS = 72 * 60 * 60 * 1000;
       const nowMs = Date.now();
       const userSessionStartTimes = {};
+      const userHasStartedSession = {};
       const userLastActivityTime = {};
 
       parsedLogs.forEach(log => {
@@ -306,6 +309,7 @@ export default function MemberView({ onGoBack }) {
 
         if (log.statusCode === 'ST06') {
           userSessionStartTimes[uId] = null;
+          userHasStartedSession[uId] = false;
           userLastActivityTime[uId] = log.timestamp;
           return;
         }
@@ -314,14 +318,28 @@ export default function MemberView({ onGoBack }) {
         const isNewSessionAfterGap = prevTime > 0 && (log.timestamp - prevTime) > SESSION_GAP_MS;
         if (userSessionStartTimes[uId] == null || isNewSessionAfterGap) {
           userSessionStartTimes[uId] = log.timestamp;
+          userHasStartedSession[uId] = false;
         }
         userLastActivityTime[uId] = log.timestamp;
+
+        if (log.statusCode === 'ST01') {
+          if (log.markerKind === 'START') {
+            log.isStartPin = true;
+            userHasStartedSession[uId] = true;
+          } else if (log.markerKind === 'POINT') {
+            log.isStartPin = false;
+            userHasStartedSession[uId] = true;
+          } else {
+            log.isStartPin = !userHasStartedSession[uId];
+            userHasStartedSession[uId] = true;
+          }
+        }
       });
 
       // 各ログのパース処理
       parsedLogs.forEach(log => {
-        // 10分おき足跡(ST00)と捜索開始/現在地報告(ST01)の座標を72時間分の点として蓄積
-        if ((log.statusCode === 'ST00' || log.statusCode === 'ST01') && (nowMs - log.timestamp) <= MARKER_RETENTION_MS) {
+        // 10分おき足跡(ST00)と2回目以降の現在地報告(ST01 POINT)の座標を72時間分の丸点として蓄積
+        if ((log.statusCode === 'ST00' || (log.statusCode === 'ST01' && !log.isStartPin)) && (nowMs - log.timestamp) <= MARKER_RETENTION_MS) {
           if (!tracksMap[log.userId]) {
             tracksMap[log.userId] = {
               userId: log.userId,
@@ -388,9 +406,10 @@ export default function MemberView({ onGoBack }) {
         }
       });
 
-      // 報告ピンは ST05(危険箇所) を無期限表示、ST02/ST03/ST04/ST06(活動終了) は捜索終了後も72時間(3日間)保持する
+      // 報告ピンは ST05(危険箇所) を無期限表示、初回捜索開始(ST01 START)・ST02/ST03/ST04/ST06(活動終了) は72時間(3日間)保持する
       parsedLogs.forEach(log => {
-        if (!['ST02', 'ST03', 'ST04', 'ST05', 'ST06'].includes(log.statusCode)) return;
+        const isReportPin = ['ST02', 'ST03', 'ST04', 'ST05', 'ST06'].includes(log.statusCode) || (log.statusCode === 'ST01' && log.isStartPin);
+        if (!isReportPin) return;
         if (log.statusCode !== 'ST05' && (nowMs - log.timestamp) > MARKER_RETENTION_MS) {
           return;
         }
@@ -690,7 +709,7 @@ export default function MemberView({ onGoBack }) {
   const lastValidPosRef = useRef(null);
 
   // 位置情報をFirestore送信（キュー経由）する共通関数
-  const sendPayload = (statusCode, includeMessage = false) => {
+  const sendPayload = (statusCode, includeMessage = false, isFirstStart = false) => {
     if (!('geolocation' in navigator)) {
       alert("GPS機能が利用できません。");
       return;
@@ -703,17 +722,21 @@ export default function MemberView({ onGoBack }) {
 
     const executeSend = async (lat, lng) => {
       const reportTime = Date.now();
-      const payload = `${userId},${userName},${statusCode},${lat},${lng},${reportTime},${cleanMsg}`;
+      const markerKind = statusCode === 'ST01' ? (isFirstStart ? 'START' : 'POINT') : '';
+      const payload = markerKind
+        ? `${userId},${userName},${statusCode},${lat},${lng},${reportTime},${cleanMsg},${markerKind}`
+        : `${userId},${userName},${statusCode},${lat},${lng},${reportTime},${cleanMsg}`;
       
       await addToQueue(payload);
       await updateQueueCount();
       showToast("送信キューに保存しました");
 
       const uniqueId = `doc-${userId}-${reportTime}`;
-      if (['ST02', 'ST03', 'ST04', 'ST05', 'ST06'].includes(statusCode)) {
+      if (['ST02', 'ST03', 'ST04', 'ST05', 'ST06'].includes(statusCode) || (statusCode === 'ST01' && isFirstStart)) {
+        // 初回の「捜索開始」は地図に「開始」ピンとして保存し、オフライン再起動後も即復元できるようにする
         setMyReports(prev => [...prev, { id: uniqueId, userId, lat: parseFloat(lat), lng: parseFloat(lng), statusCode, userName, timestamp: reportTime }]);
       } else if (statusCode === 'ST01') {
-        // 捜索開始・現在地報告もローカル足跡に保存し、オフライン再起動後も確実に復元できるようにする
+        // 2回目以降の現在地報告は従来通りローカル足跡(丸印)に保存する
         setMyPath(prev => {
           const filtered = prev.filter(p => p.timestamp && (reportTime - p.timestamp) <= TRACK_RETENTION_MS);
           const updated = [...filtered, { id: uniqueId, lat: parseFloat(lat), lng: parseFloat(lng), timestamp: reportTime }];
@@ -799,6 +822,8 @@ export default function MemberView({ onGoBack }) {
       return;
     }
 
+    const isFirstStart = template.code === 'ST01' && !isSearching;
+
     // 捜索状態の制御 (報告ピン・足跡ドットは終了後も72時間保持する)
     if (template.code === 'ST01') {
       if (!isSearching) {
@@ -815,7 +840,7 @@ export default function MemberView({ onGoBack }) {
     }
 
     // 初回・または通常の個別ステータス送信 (手動タップのため includeMessage=true)
-    sendPayload(template.code, true);
+    sendPayload(template.code, true, isFirstStart);
   };
 
   return (

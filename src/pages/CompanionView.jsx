@@ -345,12 +345,13 @@ export default function CompanionView({ onGoBack }) {
         const parts = data.payload.split(',');
         if (parts.length < 5) return;
 
-        const [userId, userName, statusCode, latStr, lngStr, tsStr, messageText] = parts;
+        const [userId, userName, statusCode, latStr, lngStr, tsStr, messageText, markerKindRaw] = parts;
         const lat = parseFloat(latStr);
         const lng = parseFloat(lngStr);
         const serverTs = data.timestamp ? data.timestamp.toDate().getTime() : Date.now();
         const timestamp = parseInt(tsStr) || serverTs;
         const message = messageText || '';
+        const markerKind = markerKindRaw || '';
 
         const clearSig = lastLogsClearRef.current;
         if (clearSig?.clearedAt && timestamp <= clearSig.clearedAt) {
@@ -367,17 +368,19 @@ export default function CompanionView({ onGoBack }) {
           lat,
           lng,
           timestamp,
-          message
+          message,
+          markerKind
         });
       });
 
       parsedLogs.sort((a, b) => a.timestamp - b.timestamp);
 
-      // 各ユーザーの現在セッション開始時刻と72時間保持基準を算出
+      // 各ユーザーの現在セッション開始時刻と初回「開始」ピンを算出
       const SESSION_GAP_MS = 12 * 60 * 60 * 1000;
       const MARKER_RETENTION_MS = 72 * 60 * 60 * 1000;
       const nowMs = Date.now();
       const userSessionStartTimes = {};
+      const userHasStartedSession = {};
       const userLastActivityTime = {};
 
       parsedLogs.forEach((log) => {
@@ -386,6 +389,7 @@ export default function CompanionView({ onGoBack }) {
 
         if (log.statusCode === 'ST06') {
           userSessionStartTimes[uId] = null;
+          userHasStartedSession[uId] = false;
           userLastActivityTime[uId] = log.timestamp;
           return;
         }
@@ -394,16 +398,30 @@ export default function CompanionView({ onGoBack }) {
         const isNewSessionAfterGap = prevTime > 0 && (log.timestamp - prevTime) > SESSION_GAP_MS;
         if (userSessionStartTimes[uId] == null || isNewSessionAfterGap) {
           userSessionStartTimes[uId] = log.timestamp;
+          userHasStartedSession[uId] = false;
         }
         userLastActivityTime[uId] = log.timestamp;
+
+        if (log.statusCode === 'ST01') {
+          if (log.markerKind === 'START') {
+            log.isStartPin = true;
+            userHasStartedSession[uId] = true;
+          } else if (log.markerKind === 'POINT') {
+            log.isStartPin = false;
+            userHasStartedSession[uId] = true;
+          } else {
+            log.isStartPin = !userHasStartedSession[uId];
+            userHasStartedSession[uId] = true;
+          }
+        }
       });
 
       const tracksMap = {};
       const latestMembers = {};
 
       parsedLogs.forEach((log) => {
-        // 10分おき足跡(ST00)と捜索開始/現在地報告(ST01)の座標を72時間分の点として蓄積
-        if ((log.statusCode === 'ST00' || log.statusCode === 'ST01') && (nowMs - log.timestamp) <= MARKER_RETENTION_MS) {
+        // 10分おき足跡(ST00)と2回目以降の現在地報告(ST01 POINT)の座標を72時間分の丸点として蓄積
+        if ((log.statusCode === 'ST00' || (log.statusCode === 'ST01' && !log.isStartPin)) && (nowMs - log.timestamp) <= MARKER_RETENTION_MS) {
           if (!tracksMap[log.userId]) {
             tracksMap[log.userId] = {
               userId: log.userId,
@@ -468,7 +486,8 @@ export default function CompanionView({ onGoBack }) {
       });
 
       const activeMarkers = parsedLogs.filter((log) => {
-        if (!['ST02', 'ST03', 'ST04', 'ST05', 'ST06'].includes(log.statusCode)) return false;
+        const isReportPin = ['ST02', 'ST03', 'ST04', 'ST05', 'ST06'].includes(log.statusCode) || (log.statusCode === 'ST01' && log.isStartPin);
+        if (!isReportPin) return false;
         if (log.statusCode === 'ST05') return true;
         return (nowMs - log.timestamp) <= MARKER_RETENTION_MS;
       });
