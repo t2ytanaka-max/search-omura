@@ -75,3 +75,64 @@ export function pruneExpiredTracks(tracks, nowMs = Date.now()) {
   });
   return result;
 }
+
+/**
+ * 本部一括削除時（受信履歴・地図ピン）に端末内の関連キャッシュを即時整理する
+ * @param {boolean} includeDangerPins true: 危険箇所(ST05)も含めて完全消去 / false: 危険箇所(ST05)は保持
+ * @param {number} [clearedAt=Date.now()] 削除基準時刻（ミリ秒）
+ */
+export function clearLocalSearchCaches(includeDangerPins, clearedAt = Date.now()) {
+  const markerKeys = [
+    'search_my_reports',
+    'search_member_markers_cache',
+    'companion_report_markers_cache',
+    'admin_report_markers_cache'
+  ];
+  const logKeys = [
+    'companion_recent_logs_cache',
+    'admin_logs_cache'
+  ];
+  const trackKeys = [
+    'search_my_path',
+    'search_member_tracks_cache',
+    'companion_member_tracks_cache',
+    'admin_member_tracks_cache'
+  ];
+  const memberMapKeys = [
+    'companion_members_info_cache',
+    'admin_members_info_cache'
+  ];
+
+  if (includeDangerPins) {
+    [...markerKeys, ...logKeys, ...trackKeys].forEach((k) => saveCachedJson(k, []));
+  } else {
+    markerKeys.forEach((k) => {
+      const prev = loadCachedJson(k, []);
+      const kept = Array.isArray(prev)
+        ? prev.filter((item) => item && item.statusCode === 'ST05')
+        : [];
+      saveCachedJson(k, kept);
+    });
+    logKeys.forEach((k) => {
+      const prev = loadCachedJson(k, []);
+      const kept = Array.isArray(prev)
+        ? prev.filter((item) => item && item.statusCode === 'ST05')
+        : [];
+      saveCachedJson(k, kept);
+    });
+    trackKeys.forEach((k) => saveCachedJson(k, []));
+  }
+
+  memberMapKeys.forEach((k) => saveCachedJson(k, {}));
+  saveCachedJson('search_logs_cleared_signal', { clearedAt, includeDangerPins: Boolean(includeDangerPins) });
+  saveCachedJson('companion_logs_cleared_at', clearedAt);
+}
+
+/**
+ * 本部指令履歴の一括削除時に端末内の指示履歴キャッシュを即時消去する
+ * @param {number} [clearedAt=Date.now()] 削除基準時刻（ミリ秒）
+ */
+export function clearLocalInstructionCaches(clearedAt = Date.now()) {
+  saveCachedJson('companion_instructions_cache', []);
+  saveCachedJson('companion_inst_cleared_at', clearedAt);
+}

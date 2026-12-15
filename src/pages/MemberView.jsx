@@ -93,6 +93,10 @@ export default function MemberView({ onGoBack }) {
   const isLoadedLogsRef = useRef(false);
   const notifiedLogIdsRef = useRef(new Set());
   const pendingReportAlertRef = useRef(null);
+  const queueCountRef = useRef(0);
+  const lastLogsClearRef = useRef(
+    loadCachedJson('search_logs_cleared_signal', { clearedAt: 0, includeDangerPins: false })
+  );
 
   const AUTO_POINT_INTERVAL_MS = 10 * 60 * 1000; // 10分に1回の自動足跡記録間隔
   const TRACK_RETENTION_MS = 72 * 60 * 60 * 1000; // 足跡ポイントの72時間保持
@@ -130,12 +134,62 @@ export default function MemberView({ onGoBack }) {
 
   // 他の班の現在位置・軌跡および危険箇所ピンをFirestoreからリアルタイム同期
   useEffect(() => {
-    const q = query(collection(db, 'search_logs'));
-    const unsubscribe = onSnapshot(q, (snapshot) => {
-      const isFromCache = Boolean(snapshot.metadata?.fromCache);
+    const applyLogsClearSignal = (signal) => {
+      if (!signal || !signal.clearedAt) return;
+      const { clearedAt, includeDangerPins } = signal;
+      const prevClearedAt = lastLogsClearRef.current?.clearedAt || 0;
+      const prevIncludeDanger = Boolean(lastLogsClearRef.current?.includeDangerPins);
+      // 同一シグナルの再適用は避けつつ、新しい削除または危険箇所も含む昇格削除を適用
+      if (clearedAt < prevClearedAt) return;
+      if (clearedAt === prevClearedAt && (!includeDangerPins || prevIncludeDanger)) return;
 
-      // オフライン時の空キャッシュで端末保存済みの軌跡・ピンが上書き消去されるのを防止
-      if (isFromCache && snapshot.empty) {
+      lastLogsClearRef.current = { clearedAt, includeDangerPins: Boolean(includeDangerPins) };
+      saveCachedJson('search_logs_cleared_signal', lastLogsClearRef.current);
+
+      setMyReports((prev) =>
+        prev.filter((r) => {
+          if (!r) return false;
+          if (!includeDangerPins && r.statusCode === 'ST05') return true;
+          return r.timestamp && r.timestamp > clearedAt;
+        })
+      );
+      setMyPath((prev) => {
+        const next = prev.filter((p) => p && p.timestamp && p.timestamp > clearedAt);
+        if (next.length !== prev.length) {
+          localStorage.setItem('search_my_path', JSON.stringify(next));
+          return next;
+        }
+        return prev;
+      });
+      setSharedDangerMarkers((prev) => {
+        const next = prev.filter((m) => {
+          if (!m) return false;
+          if (!includeDangerPins && m.statusCode === 'ST05') return true;
+          return m.timestamp && m.timestamp > clearedAt;
+        });
+        saveCachedJson(MEMBER_MARKERS_CACHE_KEY, next);
+        return next;
+      });
+      setMemberTracks((prev) => {
+        const next = [];
+        prev.forEach((t) => {
+          const pts = (t.points || []).filter((p) => p && p.timestamp && p.timestamp > clearedAt);
+          if (pts.length > 0) {
+            next.push({ ...t, points: pts, latestPoint: pts[pts.length - 1] });
+          }
+        });
+        saveCachedJson(MEMBER_TRACKS_CACHE_KEY, next);
+        return next;
+      });
+    };
+
+    const q = query(collection(db, 'search_logs'));
+    const unsubscribe = onSnapshot(q, { includeMetadataChanges: true }, (snapshot) => {
+      const isFromCache = Boolean(snapshot.metadata?.fromCache);
+      const hasPendingWrites = Boolean(snapshot.metadata?.hasPendingWrites);
+
+      // 未同期の空キャッシュのみスキップ（オフライン削除やサーバー確定時は空状態を反映する）
+      if (isFromCache && !hasPendingWrites && snapshot.empty) {
         return;
       }
 
@@ -215,6 +269,13 @@ export default function MemberView({ onGoBack }) {
         const serverTs = data.timestamp ? data.timestamp.toDate().getTime() : Date.now();
         const timestamp = parseInt(tsStr) || serverTs;
         const message = messageText || '';
+
+        const clearSig = lastLogsClearRef.current;
+        if (clearSig?.clearedAt && timestamp <= clearSig.clearedAt) {
+          if (clearSig.includeDangerPins || statusCode !== 'ST05') {
+            return;
+          }
+        }
 
         const logEntry = {
           id: docSnap.id,
@@ -350,11 +411,66 @@ export default function MemberView({ onGoBack }) {
       saveCachedJson(MEMBER_TRACKS_CACHE_KEY, activeTracks);
       if (!isFromCache) {
         setHasServerSynced(true);
+        // サーバー実同期完了かつ送信待ちキューが空のとき、本部削除済みの古いローカルピン・足跡も確実に掃除する
+        if (queueCountRef.current === 0) {
+          const serverMarkerIdSet = new Set(dangerMarkers.map((m) => m.id));
+          setMyReports((prev) => {
+            const next = prev.filter((r) => {
+              if (!r) return false;
+              if (r.statusCode !== 'ST05' && r.timestamp && (nowMs - r.timestamp) > MARKER_RETENTION_MS) {
+                return false;
+              }
+              if (r.id && r.id.startsWith('doc-') && (!r.timestamp || (nowMs - r.timestamp) > 15000)) {
+                return serverMarkerIdSet.has(r.id);
+              }
+              return true;
+            });
+            return next.length === prev.length ? prev : next;
+          });
+
+          const serverMyTrack = activeTracks.find((t) => t.userId === userId);
+          const serverMyPointTs = new Set((serverMyTrack?.points || []).map((p) => p.timestamp));
+          setMyPath((prev) => {
+            const next = prev.filter((p) => {
+              if (!p || !p.timestamp || (nowMs - p.timestamp) > TRACK_RETENTION_MS) return false;
+              if ((nowMs - p.timestamp) > 15000) {
+                return serverMyPointTs.has(p.timestamp);
+              }
+              return true;
+            });
+            if (next.length !== prev.length) {
+              localStorage.setItem('search_my_path', JSON.stringify(next));
+              return next;
+            }
+            return prev;
+          });
+        }
       }
       isLoadedLogsRef.current = true;
     });
 
-    return () => unsubscribe();
+    // 本部からの一括削除シグナルを受信したときもローカルピン・足跡を即時整理
+    const controlLogsUnsub = onSnapshot(
+      doc(db, 'system_control', 'search_logs'),
+      { includeMetadataChanges: true },
+      (docSnap) => {
+        if (docSnap.exists()) {
+          const data = docSnap.data();
+          if (data?.clearedAt) {
+            applyLogsClearSignal({
+              clearedAt: data.clearedAt,
+              includeDangerPins: Boolean(data.includeDangerPins)
+            });
+          }
+        }
+      },
+      (err) => console.warn("Member logs control listener error:", err)
+    );
+
+    return () => {
+      unsubscribe();
+      controlLogsUnsub();
+    };
   }, [userId]);
 
   // UTF-8のバイト数を計算するヘルパー
@@ -532,6 +648,10 @@ export default function MemberView({ onGoBack }) {
       });
     }
   });
+
+  useEffect(() => {
+    queueCountRef.current = queueCount;
+  }, [queueCount]);
 
   // 自分の現在地確認用GPS（省電力化のため地図タブ表示中のみ起動し、青い丸表示のみに使用）
   useEffect(() => {

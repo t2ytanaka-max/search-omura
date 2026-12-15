@@ -90,6 +90,12 @@ export default function CompanionView({ onGoBack }) {
   const pendingInstructionRef = useRef(null);
   const pendingReportAlertRef = useRef(null);
   const notificationsEnabledRef = useRef(notificationsEnabled);
+  const lastLogsClearRef = useRef(
+    loadCachedJson('search_logs_cleared_signal', { clearedAt: 0, includeDangerPins: false })
+  );
+  const lastInstClearedAtRef = useRef(
+    loadCachedJson('companion_inst_cleared_at', 0)
+  );
 
   useEffect(() => {
     notificationsEnabledRef.current = notificationsEnabled;
@@ -210,12 +216,65 @@ export default function CompanionView({ onGoBack }) {
 
   // 1. 全班の活動報告（search_logs）をリアルタイム監視・集計（通知音＋ポップアップ付き）
   useEffect(() => {
-    const q = query(collection(db, 'search_logs'), orderBy('timestamp', 'asc'));
-    const unsubscribe = onSnapshot(q, (snapshot) => {
-      const isFromCache = Boolean(snapshot.metadata?.fromCache);
+    const applyLogsClearSignal = (signal) => {
+      if (!signal || !signal.clearedAt) return;
+      const { clearedAt, includeDangerPins } = signal;
+      const prevClearedAt = lastLogsClearRef.current?.clearedAt || 0;
+      const prevIncludeDanger = Boolean(lastLogsClearRef.current?.includeDangerPins);
+      if (clearedAt < prevClearedAt) return;
+      if (clearedAt === prevClearedAt && (!includeDangerPins || prevIncludeDanger)) return;
 
-      // オフライン起動時の空キャッシュで端末保存済みの地図データ・状況が消えるのを防止
-      if (isFromCache && snapshot.empty) {
+      lastLogsClearRef.current = { clearedAt, includeDangerPins: Boolean(includeDangerPins) };
+      saveCachedJson('search_logs_cleared_signal', lastLogsClearRef.current);
+
+      setReportMarkers((prev) => {
+        const next = prev.filter((m) => {
+          if (!m) return false;
+          if (!includeDangerPins && m.statusCode === 'ST05') return true;
+          return m.timestamp && m.timestamp > clearedAt;
+        });
+        saveCachedJson(COMPANION_MARKERS_CACHE_KEY, next);
+        return next;
+      });
+      setRecentLogs((prev) => {
+        const next = prev.filter((l) => {
+          if (!l) return false;
+          if (!includeDangerPins && l.statusCode === 'ST05') return true;
+          return l.timestamp && l.timestamp > clearedAt;
+        });
+        saveCachedJson(COMPANION_LOGS_CACHE_KEY, next);
+        return next;
+      });
+      setMemberTracks((prev) => {
+        const next = [];
+        prev.forEach((t) => {
+          const pts = (t.points || []).filter((p) => p && p.timestamp && p.timestamp > clearedAt);
+          if (pts.length > 0) {
+            next.push({ ...t, points: pts, latestPoint: pts[pts.length - 1] });
+          }
+        });
+        saveCachedJson(COMPANION_TRACKS_CACHE_KEY, next);
+        return next;
+      });
+      setMembersInfo((prev) => {
+        const next = {};
+        Object.entries(prev).forEach(([k, v]) => {
+          if (v && v.lastSync && v.lastSync > clearedAt) {
+            next[k] = v;
+          }
+        });
+        saveCachedJson(COMPANION_MEMBERS_CACHE_KEY, next);
+        return next;
+      });
+    };
+
+    const q = query(collection(db, 'search_logs'), orderBy('timestamp', 'asc'));
+    const unsubscribe = onSnapshot(q, { includeMetadataChanges: true }, (snapshot) => {
+      const isFromCache = Boolean(snapshot.metadata?.fromCache);
+      const hasPendingWrites = Boolean(snapshot.metadata?.hasPendingWrites);
+
+      // 未同期の空キャッシュのみスキップ（オフライン削除やサーバー確定時は空状態を正しく反映する）
+      if (isFromCache && !hasPendingWrites && snapshot.empty) {
         return;
       }
 
@@ -292,6 +351,13 @@ export default function CompanionView({ onGoBack }) {
         const serverTs = data.timestamp ? data.timestamp.toDate().getTime() : Date.now();
         const timestamp = parseInt(tsStr) || serverTs;
         const message = messageText || '';
+
+        const clearSig = lastLogsClearRef.current;
+        if (clearSig?.clearedAt && timestamp <= clearSig.clearedAt) {
+          if (clearSig.includeDangerPins || statusCode !== 'ST05') {
+            return;
+          }
+        }
 
         parsedLogs.push({
           id: docSnap.id,
@@ -432,7 +498,28 @@ export default function CompanionView({ onGoBack }) {
       isLoadedLogsRef.current = true;
     });
 
-    return () => unsubscribe();
+    // 本部からの一括削除シグナルを受信したときも地図マーク・足跡・班状況を即時整理
+    const controlLogsUnsub = onSnapshot(
+      doc(db, 'system_control', 'search_logs'),
+      { includeMetadataChanges: true },
+      (docSnap) => {
+        if (docSnap.exists()) {
+          const data = docSnap.data();
+          if (data?.clearedAt) {
+            applyLogsClearSignal({
+              clearedAt: data.clearedAt,
+              includeDangerPins: Boolean(data.includeDangerPins)
+            });
+          }
+        }
+      },
+      (err) => console.warn("Companion logs control listener error:", err)
+    );
+
+    return () => {
+      unsubscribe();
+      controlLogsUnsub();
+    };
   }, []);
 
   // 2. 本部からの全体指示（target === 'all'）をリアルタイム監視
@@ -443,12 +530,13 @@ export default function CompanionView({ onGoBack }) {
       limit(20)
     );
 
-    const unsubscribe = onSnapshot(q, (snapshot) => {
+    const unsubscribe = onSnapshot(q, { includeMetadataChanges: true }, (snapshot) => {
       const isFromCache = Boolean(snapshot.metadata?.fromCache);
+      const hasPendingWrites = Boolean(snapshot.metadata?.hasPendingWrites);
 
       if (snapshot.empty) {
-        // サーバーと実同期して空だった場合のみクリア（オフライン空キャッシュでは消さない）
-        if (!isFromCache) {
+        // サーバー実同期またはローカル削除反映時は確実に空クリア（未同期の空キャッシュでは消さない）
+        if (!isFromCache || hasPendingWrites) {
           setInstructionsList([]);
           saveCachedJson(COMPANION_INST_CACHE_KEY, []);
         }
@@ -466,11 +554,14 @@ export default function CompanionView({ onGoBack }) {
       snapshot.docs.forEach((docSnap) => {
         const data = docSnap.data();
         if (data.target === 'all') {
-          allInsts.push({
-            id: docSnap.id,
-            text: data.text || '',
-            timestamp: data.timestamp?.toMillis() || Date.now()
-          });
+          const msgTs = data.timestamp?.toMillis() || Date.now();
+          if (msgTs > (lastInstClearedAtRef.current || 0)) {
+            allInsts.push({
+              id: docSnap.id,
+              text: data.text || '',
+              timestamp: msgTs
+            });
+          }
         }
       });
 
@@ -512,18 +603,26 @@ export default function CompanionView({ onGoBack }) {
     });
 
     // 本部からの一括削除シグナルを受信したら表示リストもクリア
-    const controlUnsub = onSnapshot(doc(db, 'system_control', 'instructions'), (docSnap) => {
-      if (docSnap.exists()) {
-        const data = docSnap.data();
-        if (data.clearedAt) {
-          setInstructionsList((prev) => {
-            const next = prev.filter((m) => m.timestamp > data.clearedAt);
-            saveCachedJson(COMPANION_INST_CACHE_KEY, next);
-            return next;
-          });
+    const controlUnsub = onSnapshot(
+      doc(db, 'system_control', 'instructions'),
+      { includeMetadataChanges: true },
+      (docSnap) => {
+        if (docSnap.exists()) {
+          const data = docSnap.data();
+          if (data.clearedAt) {
+            const nextClearedAt = Math.max(lastInstClearedAtRef.current || 0, data.clearedAt);
+            lastInstClearedAtRef.current = nextClearedAt;
+            saveCachedJson('companion_inst_cleared_at', nextClearedAt);
+            setInstructionsList((prev) => {
+              const next = prev.filter((m) => m.timestamp > nextClearedAt);
+              saveCachedJson(COMPANION_INST_CACHE_KEY, next);
+              return next;
+            });
+          }
         }
-      }
-    }, (err) => console.warn("Companion control listener error:", err));
+      },
+      (err) => console.warn("Companion control listener error:", err)
+    );
 
     return () => {
       unsubscribe();

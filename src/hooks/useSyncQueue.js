@@ -258,15 +258,18 @@ export const useSyncQueue = (userId, onNewInstruction) => {
       limit(20)
     );
 
-    const unsubscribe = onSnapshot(q, async (snapshot) => {
+    const unsubscribe = onSnapshot(q, { includeMetadataChanges: true }, async (snapshot) => {
+      const isFromCache = Boolean(snapshot.metadata?.fromCache);
+      const hasPendingWrites = Boolean(snapshot.metadata?.hasPendingWrites);
+
       // 初回スナップショットかどうかを判定
       const isInitialLoad = isFirstLoadRef.current;
       // 2回目以降の通信のためにフラグを更新
       isFirstLoadRef.current = false;
 
-      // 本部で指示が一括削除された場合 (サーバー確定の空スナップショット時のみ全クリア)
+      // 本部で指示が一括削除された場合 (サーバー確定またはローカル削除反映時のみ全クリア)
       if (snapshot.empty) {
-        if (!snapshot.metadata?.fromCache) {
+        if (!isFromCache || hasPendingWrites) {
           await clearMessages();
           setMessagesList([]); // 団員スマホの画面表示を即座に空クリア
         }
@@ -326,20 +329,27 @@ export const useSyncQueue = (userId, onNewInstruction) => {
       }
     });
 
-    // 3.1 本部からの「指示一括削除シグナル」をリアルタイム監視 (シグナル受信時に即座に全クリア)
-    const controlUnsub = onSnapshot(doc(db, 'system_control', 'instructions'), async (docSnap) => {
-      if (docSnap.exists()) {
-        const data = docSnap.data();
-        if (data.clearedAt) {
-          try {
-            await clearMessages();
-            setMessagesList([]); // 団員画面の「指示履歴」表示を即座に100%空クリア！
-          } catch (e) {
-            console.warn("Failed to clear messages on signal:", e);
+    // 3.1 本部からの「指示一括削除シグナル」をリアルタイム監視 (シグナル基準時刻以前の指示を即座に削除)
+    const controlUnsub = onSnapshot(
+      doc(db, 'system_control', 'instructions'),
+      { includeMetadataChanges: true },
+      async (docSnap) => {
+        if (docSnap.exists()) {
+          const data = docSnap.data();
+          if (data.clearedAt) {
+            try {
+              const localMsgs = await getMessages();
+              const targets = localMsgs.filter((m) => !m.timestamp || m.timestamp <= data.clearedAt);
+              await Promise.all(targets.map((m) => deleteMessage(m.id)));
+              await loadLocalMessages();
+            } catch (e) {
+              console.warn("Failed to clear messages on signal:", e);
+            }
           }
         }
-      }
-    }, (err) => console.warn("Control listener error:", err));
+      },
+      (err) => console.warn("Control listener error:", err)
+    );
 
     return () => {
       unsubscribe();

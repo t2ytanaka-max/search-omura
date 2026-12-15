@@ -2,8 +2,9 @@ import React, { useState, useEffect, useRef } from 'react';
 import { Users, Send, LayoutDashboard, MessageSquare, RefreshCw, Radio, LogOut, Trash2, ChevronDown, ChevronUp, ChevronLeft, ChevronRight, Bell, MapPin } from 'lucide-react';
 import OfflineMap from '../components/OfflineMap';
 import AppHeader from '../components/AppHeader';
-import { loadCachedJson, saveCachedJson, pruneExpiredMarkers, pruneExpiredTracks } from '../lib/offlineCache';
-import { collection, query, onSnapshot, orderBy, addDoc, serverTimestamp, getDocs, deleteDoc, doc } from 'firebase/firestore';
+import { loadCachedJson, saveCachedJson, pruneExpiredMarkers, pruneExpiredTracks, clearLocalSearchCaches, clearLocalInstructionCaches } from '../lib/offlineCache';
+import { clearMessages } from '../lib/db';
+import { collection, query, onSnapshot, orderBy, addDoc, serverTimestamp, getDocs, deleteDoc, doc, setDoc } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import { sendOSNotification, requestNotificationPermission, getNotificationPermission } from '../lib/notification';
 import {
@@ -302,11 +303,12 @@ export default function AdminView({ onGoBack }) {
   // 1. Firebaseのログ受信監視 (リアルタイムデコード)
   useEffect(() => {
     const q = query(collection(db, 'search_logs'), orderBy('timestamp', 'asc'));
-    const unsubscribe = onSnapshot(q, (snapshot) => {
+    const unsubscribe = onSnapshot(q, { includeMetadataChanges: true }, (snapshot) => {
       const isFromCache = Boolean(snapshot.metadata?.fromCache);
+      const hasPendingWrites = Boolean(snapshot.metadata?.hasPendingWrites);
 
-      // オフライン起動時の空キャッシュで端末保存済みの地図データ・受信履歴が消えるのを防止
-      if (isFromCache && snapshot.empty) {
+      // 未同期の空キャッシュのみスキップ（ローカル削除直後やサーバー確定時は空を正しく反映）
+      if (isFromCache && !hasPendingWrites && snapshot.empty) {
         return;
       }
 
@@ -588,7 +590,7 @@ export default function AdminView({ onGoBack }) {
     }
   };
 
-  // 受信履歴・地図ピンの一括削除 (危険箇所ピン保護 / 全完全削除の2パターン対応)
+  // 受信履歴・地図ピンの一括削除 (危険箇所ピン保護 / 全完全削除の2パターン対応・オフラインキュー予約対応)
   const executeClearSearchLogs = async (includeDangerPins) => {
     const confirmMsg = includeDangerPins
       ? "【注意】「危険箇所（紫ピン）」も含めて、すべての受信履歴と地図ピンを完全に削除しますか？\nこの操作は取り消せません。"
@@ -600,66 +602,133 @@ export default function AdminView({ onGoBack }) {
 
     setShowClearLogsModal(false);
     setStatusMessage('受信履歴を削除中...');
+    const clearedAt = Date.now();
     try {
-      const q = query(collection(db, 'search_logs'));
-      const querySnapshot = await getDocs(q);
-      const deletePromises = [];
-      querySnapshot.forEach((document) => {
-        if (includeDangerPins) {
-          deletePromises.push(deleteDoc(doc(db, 'search_logs', document.id)));
-        } else {
-          const data = document.data();
-          const payload = data.payload || '';
-          const parts = payload.split(',');
-          const isDangerPin = parts.length >= 3 && parts[2] === 'ST05';
-
-          // ST05 (危険箇所・滑落注意) 以外のログのみを削除
-          if (!isDangerPin) {
-            deletePromises.push(deleteDoc(doc(db, 'search_logs', document.id)));
+      // 削除対象IDを Firestore キャッシュ・サーバーおよび現在の画面 state から漏れなく収集
+      const targetIds = new Set();
+      try {
+        const q = query(collection(db, 'search_logs'));
+        const querySnapshot = await getDocs(q);
+        querySnapshot.forEach((document) => {
+          if (includeDangerPins) {
+            targetIds.add(document.id);
+          } else {
+            const data = document.data();
+            const payload = data.payload || '';
+            const parts = payload.split(',');
+            const isDangerPin = parts.length >= 3 && parts[2] === 'ST05';
+            if (!isDangerPin) {
+              targetIds.add(document.id);
+            }
           }
+        });
+      } catch (fetchErr) {
+        console.warn("getDocs during clear fallback to state:", fetchErr);
+      }
+
+      logs.forEach((l) => {
+        if (l?.id && (includeDangerPins || l.statusCode !== 'ST05')) {
+          targetIds.add(l.id);
         }
       });
-      await Promise.all(deletePromises);
-      setStatusMessage(
-        includeDangerPins
-          ? '危険箇所ピンを含むすべての受信履歴を削除しました'
-          : '受信履歴を削除しました (危険箇所ピンは保護されました)'
+      reportMarkers.forEach((m) => {
+        if (m?.id && (includeDangerPins || m.statusCode !== 'ST05')) {
+          targetIds.add(m.id);
+        }
+      });
+
+      const writePromises = [];
+      targetIds.forEach((id) => {
+        writePromises.push(deleteDoc(doc(db, 'search_logs', id)));
+      });
+      // 他端末（オフライン復帰後を含む）へ一括削除の基準時刻を伝える制御シグナルを発行
+      writePromises.push(
+        setDoc(doc(db, 'system_control', 'search_logs'), {
+          clearedAt,
+          includeDangerPins: Boolean(includeDangerPins)
+        }).catch((sysErr) => {
+          console.warn("system_control search_logs write notice:", sysErr);
+        })
       );
-      setTimeout(() => setStatusMessage(''), 4000);
+
+      // 同一端末内のローカルキャッシュと画面表示を即時クリア
+      clearLocalSearchCaches(includeDangerPins, clearedAt);
+      if (includeDangerPins) {
+        setLogs([]);
+        setReportMarkers([]);
+      } else {
+        setLogs((prev) => prev.filter((l) => l && l.statusCode === 'ST05'));
+        setReportMarkers((prev) => prev.filter((m) => m && m.statusCode === 'ST05'));
+      }
+      setMemberTracks([]);
+      setMembersInfo({});
+
+      // オフライン／衛星接続時は4秒で待ち切り、Firestoreのオフライン書き込みキューに委ねる
+      const result = await Promise.race([
+        Promise.all(writePromises).then(() => 'synced'),
+        new Promise((resolve) => setTimeout(() => resolve('offline_queued'), 4000))
+      ]);
+
+      if (result === 'offline_queued') {
+        setStatusMessage('削除を適用しました（オフライン中のため、電波復帰時にサーバー・他端末へ自動同期されます）');
+      } else {
+        setStatusMessage(
+          includeDangerPins
+            ? '危険箇所ピンを含むすべての受信履歴を削除しました'
+            : '受信履歴を削除しました (危険箇所ピンは保護されました)'
+        );
+      }
+      setTimeout(() => setStatusMessage(''), 5000);
     } catch (error) {
       console.error("Failed to clear search logs:", error);
       setStatusMessage('受信履歴の削除に失敗しました。');
     }
   };
 
-  // 本部指令履歴の一括削除
+  // 本部指令履歴の一括削除 (オフライン／衛星キュー予約対応)
   const handleClearInstructions = async () => {
     if (!window.confirm("本当に「すべての本部指令履歴」を削除しますか？\n（現場の全団員端末の指示履歴リストも一括消去されます。この操作は取り消せません）")) {
       return;
     }
     
     setStatusMessage('指令履歴削除中...');
+    const clearedAt = Date.now();
     try {
-      // 1. 全指示ドキュメントを削除
-      const q = query(collection(db, 'instructions'));
-      const querySnapshot = await getDocs(q);
-      const deletePromises = [];
-      querySnapshot.forEach((document) => {
-        deletePromises.push(deleteDoc(doc(db, 'instructions', document.id)));
-      });
-      await Promise.all(deletePromises);
-
-      // 2. 団員端末への即時一括クリア命令シグナルを発行 (パーミッションエラー保護)
+      const writePromises = [];
       try {
-        await setDoc(doc(db, 'system_control', 'instructions'), {
-          clearedAt: Date.now()
+        const q = query(collection(db, 'instructions'));
+        const querySnapshot = await getDocs(q);
+        querySnapshot.forEach((document) => {
+          writePromises.push(deleteDoc(doc(db, 'instructions', document.id)));
         });
-      } catch (sysErr) {
-        console.warn("system_control write notice:", sysErr);
+      } catch (fetchErr) {
+        console.warn("instructions getDocs fallback:", fetchErr);
       }
 
-      setStatusMessage('指令履歴をすべて削除しました（全団員端末も連動一括消去）');
-      setTimeout(() => setStatusMessage(''), 4000);
+      // 団員・同行者端末への即時一括クリア命令シグナルを発行
+      writePromises.push(
+        setDoc(doc(db, 'system_control', 'instructions'), {
+          clearedAt
+        }).catch((sysErr) => {
+          console.warn("system_control instructions write notice:", sysErr);
+        })
+      );
+
+      // 同一端末内の指示履歴キャッシュ（同行者・リーダーIndexedDB）も即時消去
+      clearLocalInstructionCaches(clearedAt);
+      clearMessages().catch(() => {});
+
+      const result = await Promise.race([
+        Promise.all(writePromises).then(() => 'synced'),
+        new Promise((resolve) => setTimeout(() => resolve('offline_queued'), 4000))
+      ]);
+
+      if (result === 'offline_queued') {
+        setStatusMessage('指令履歴の削除を適用しました（電波復帰時に全団員端末へ自動反映されます）');
+      } else {
+        setStatusMessage('指令履歴をすべて削除しました（全団員端末も連動一括消去）');
+      }
+      setTimeout(() => setStatusMessage(''), 5000);
     } catch (error) {
       console.error("Failed to clear instructions:", error);
       setStatusMessage('指令履歴の削除に失敗しました。');
